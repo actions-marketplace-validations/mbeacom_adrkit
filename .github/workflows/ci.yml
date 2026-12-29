@@ -58,7 +58,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       # The ONLY step permitted to use the network.
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -79,8 +79,10 @@ jobs:
         run: bun scripts/run-network-denied.ts -- bun run release:pack -- --skip-build --skip-smoke-install
       - name: Lint (network denied)
         run: bun scripts/run-network-denied.ts -- bun run lint
-      # The ONE unwrapped post-install step: 14 of the 15 run under a proved denial, and
-      # this is the 15th. It cannot be wrapped, because the suite contains the two-sided
+      # The ONE unwrapped post-install step: every other one runs under a proved denial.
+      # The count is stated once, in <EVIDENCE>/observed-failing-register.md §4.6, and
+      # scripts/network-denial-count.test.ts checks it against this job, so do not
+      # restate it here. It cannot be wrapped, because the suite contains the two-sided
       # controls that establish the denial and a control cannot prove one from inside it —
       # observed on both platforms, failing differently (3 tests on macOS, where
       # `sandbox-exec` denies loopback outright; 11 on Linux, where `lo` comes up and the
@@ -105,12 +107,27 @@ jobs:
       # like the schema emit above. Both halves wrapped, for the reason recorded there.
       - name: Verify MANIFEST inventory matches the corpus (network denied)
         run: bun scripts/run-network-denied.ts -- sh -c 'bun run emit:manifest && git diff --exit-code MANIFEST.md'
+      # ADR-0054 clause 11: the portal holds generated copies of the plugin's layout,
+      # view, and theme modules, because the plugin cannot import a module outside its
+      # own directory. The same mechanism as the MANIFEST step above: regenerate, then
+      # assert the tree unchanged. The copied set, byte identity, and the no-import and
+      # no-review-verb rules are packages/portal/test/vendor.test.ts, which `bun test`
+      # runs in this job (a deleted copy comes back untracked, invisible to git diff).
+      # Both halves wrapped, for the reason recorded at the schema step.
+      - name: Verify portal vendor copies match the plugin (network denied)
+        run: bun scripts/run-network-denied.ts -- sh -c 'bun run emit:portal-vendor && git diff --exit-code packages/portal/src/vendor'
       - name: Verify dependency boundaries (adapters + toolkit confinement)
         run: bun scripts/run-network-denied.ts -- bun run check:deps
       - name: Verify frozen oracle hashes match (feature 010 Barrier B, R5 mechanism 2)
         run: bun scripts/run-network-denied.ts -- bun run check:freeze-hashes
       - name: Verify published docs pin the current CLI release (network denied)
         run: bun scripts/run-network-denied.ts -- bun run check:doc-pins
+      # The prose half of ADR-0040's class 2. Present-tense documentation citing a
+      # superseded record as live authority is drift the corpus already knows about
+      # and no gate ever read; `stale-marker` covers the source-marker half only.
+      # Pure local file comparison, so it runs under the same proved denial.
+      - name: Verify prose cites no stale decision record (network denied)
+        run: bun scripts/run-network-denied.ts -- bun run check:stale-refs
       - name: Verify the ADR-0020 clause-8 gate (clause 5 evidence is present and PASSing)
         run: bun scripts/run-network-denied.ts -- bun run check:clause8
       - name: Verify no spike-009 B/C/D comparison heuristic is present (FR-061)
@@ -123,6 +140,49 @@ jobs:
         run: bun scripts/run-network-denied.ts -- bun run check:site-grammar
       - name: Lint ADR corpus (network denied)
         run: bun scripts/run-network-denied.ts -- bun run adr lint
+
+  windows-stale-refs-smoke:
+    # One repo-local guard, `check:stale-refs`, on a real Windows runner (#218). It
+    # shipped in #217 with 68 passing tests and failed on the first Windows checkout
+    # that ran it: `node:path.relative()` returned `docs\adr\…`, no exclusion matched,
+    # and the guard reported the corpus it exists to skip. The parameterized unit
+    # tests now reach that bug on POSIX, but they prove the helper, not the walk —
+    # `path.sep`, `readdirSync`, CRLF checkouts and `lstat` on links only behave like
+    # Windows on Windows.
+    #
+    # Scoped to exactly that, and named so. This is not a Windows support claim for
+    # the CLI, the MCP server or the Action, and it makes no network-denial claim:
+    # that guarantee belongs to `clean-clone-builds`, which is unchanged.
+    #
+    # Unfiltered on purpose. A `paths` filter on this script would miss the same
+    # class of bug reintroduced by a `node:path` change anywhere else it imports.
+    #
+    # `ADRKIT_REQUIRE_SYMLINKS=1` turns the suite's skip of the symlink refusal tests
+    # into a failure, so a runner image that loses symlink privilege goes red rather
+    # than reporting coverage it no longer has (ADR-0016).
+    name: check:stale-refs on Windows (this guard only)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Test the guard, including the walk and symlink refusal
+        env:
+          ADRKIT_REQUIRE_SYMLINKS: '1'
+        run: bun test scripts/check-stale-adr-references.test.ts
+      - name: Run the guard against this checkout
+        run: bun run check:stale-refs
 
   node-smoke-built-artifacts:
     runs-on: ubuntu-latest
@@ -137,9 +197,9 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: ${{ matrix.node-version }}
       - name: Install dependencies
@@ -163,12 +223,29 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      # Docker Hub refuses anonymous pulls once the runner's shared address is
+      # over its rate limit (`429 Too Many Requests` on the pinned `node`
+      # digest, three attempts running on #277), which fails this job with no
+      # change to the image. Pull through Google's public Docker Hub mirror
+      # instead. Every `FROM` is pinned by digest, so the mirror cannot serve
+      # different content; an image it does not hold falls back to Docker Hub.
+      - name: Pull Docker Hub images through a mirror
+        run: |
+          set -euo pipefail
+          config=/etc/docker/daemon.json
+          current="$(sudo cat "$config" 2>/dev/null || echo '{}')"
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<<"$current" \
+            | sudo tee "$config" >/dev/null
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -F 'mirror.gcr.io'
       - name: Build the all-in-one image
         run: docker build -f Containerfile --target adrkit -t adrkit:ci .
       - name: Build the dedicated CLI target
         run: docker build -f Containerfile --target cli -t adrkit-cli:ci .
       - name: Build the dedicated MCP target
         run: docker build -f Containerfile --target mcp -t adrkit-mcp:ci .
+      - name: Build the dedicated read-only server target
+        run: docker build -f Containerfile --target server -t adrkit-server:ci .
       - name: Build the dedicated governing-decisions Action target
         run: docker build -f Containerfile --target ci -t adrkit-action:ci .
       - name: Build the dedicated queue Action target
@@ -180,6 +257,8 @@ jobs:
             'test -f /opt/adrkit/adr.js && test ! -e /opt/adrkit/adrkit-mcp.js && test ! -e /opt/adrkit/ci.js'
           docker run --rm --entrypoint sh adrkit-mcp:ci -c \
             'test -f /opt/adrkit/adrkit-mcp.js && test ! -e /opt/adrkit/adr.js && test ! -e /opt/adrkit/ci.js'
+          docker run --rm --entrypoint sh adrkit-server:ci -c \
+            'test -f /opt/adrkit/server.js && test ! -e /opt/adrkit/adr.js && test ! -e /opt/adrkit/adrkit-mcp.js'
           docker run --rm --entrypoint sh adrkit-action:ci -c \
             'test -f /opt/adrkit/ci.js && test ! -e /opt/adrkit/adr.js && test ! -e /opt/adrkit/queue-action.js'
           docker run --rm --entrypoint sh adrkit-queue-action:ci -c \
@@ -199,6 +278,35 @@ jobs:
             adrkit:ci lint --dir docs/adr
           node scripts/smoke-container.mjs adrkit-mcp:ci
           node scripts/smoke-container.mjs adrkit:ci mcp
+      # ADR-0055 clauses 12 to 14: the server keeps every part of the MCP posture but
+      # `--network none` (it listens): a read-only root file system and a `:ro` corpus
+      # mount. It binds 127.0.0.1 unless told otherwise, so the smoke sets the host and
+      # publishes the port on the runner's loopback only.
+      - name: Smoke test the read-only server through the all-in-one image
+        run: |
+          set -euo pipefail
+          corpora="$RUNNER_TEMP/corpora"
+          mkdir -p "$corpora/adrkit/docs"
+          cp -R docs/adr "$corpora/adrkit/docs/adr"
+          commit="$(git rev-parse HEAD)"
+          printf '{"commit":"%s"}\n' "$commit" > "$corpora/adrkit/.adrkit-corpus.json"
+          docker run -d --name adrkit-server --read-only -p 127.0.0.1:18080:8080 \
+            -v "$corpora:/corpora:ro" \
+            -e ADRKIT_SERVER_ROOT=/corpora -e ADRKIT_SERVER_CORPORA=adrkit \
+            -e ADRKIT_SERVER_HOST=0.0.0.0 \
+            adrkit:ci server
+          trap 'docker logs adrkit-server; docker rm -f adrkit-server >/dev/null' EXIT
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/healthz && break
+            sleep 1
+          done
+          base=http://127.0.0.1:18080
+          curl -fsS "$base/api/v1/corpora" \
+            | jq -e --arg commit "$commit" '.data == [{corpus: "adrkit", commit: $commit}]'
+          curl -fsS "$base/api/v1/corpora/adrkit/records" | jq -e --arg commit "$commit" '.commit == $commit and (.data | length) > 0'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/corpora/adrkit/records")" = 405
+          curl -fsS -D - -o /dev/null "$base/portal/adrkit/" | grep -i "^content-security-policy:.*frame-ancestors 'none'"
+          docker logs adrkit-server 2>&1 | grep -F 'This server authenticates no one'
       - name: Exercise the governing-decisions Action event boundary
         run: |
           set -euo pipefail
@@ -271,7 +379,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Audit dependencies (fail on high/critical advisories)
@@ -293,7 +401,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: adr check on the PR's changed files
@@ -374,7 +482,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       # No `bun install`. The Action is a self-contained bundle and the assertion
       # script imports only builtins, so a broken dependency graph cannot take this
       # gate down with it — the same property `dco` below is built for.
@@ -566,7 +674,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
       - name: Verify every commit carries a DCO sign-off
         env:
           # Explicit SHAs, not `origin/$BASE_REF..HEAD`. A ref resolves to

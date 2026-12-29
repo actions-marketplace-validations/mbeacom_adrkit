@@ -1,6 +1,6 @@
 # Releasing adrkit
 
-adrkit distributes four public npm packages, two repository-backed GitHub
+adrkit distributes four public npm packages, three repository-backed GitHub
 Actions, one Marketplace entry point, and one lockstep OCI image:
 
 | Artifact | Distribution |
@@ -10,8 +10,9 @@ Actions, one Marketplace entry point, and one lockstep OCI image:
 | `@adrkit/cli` (`adr`, `adrkit`) | npm |
 | `@adrkit/mcp` (`adrkit-mcp`) | npm |
 | `action.yml` | GitHub Actions Marketplace and Git tag (governing-decisions alias; available beginning with `v0.13.0`) |
-| `packages/ci/action.yml` | Git tag (existing governing-decisions subpath, latest immutable release `v0.13.0`, moving `v0`) |
-| `packages/ci/queue/action.yml` | Git tag (nested queue Action, latest immutable release `v0.13.0`, moving `v0`) |
+| `packages/ci/action.yml` | Git tag (existing governing-decisions subpath, latest immutable release `v0.20.1`, moving `v0`) |
+| `packages/ci/queue/action.yml` | Git tag (nested queue Action, latest immutable release `v0.20.1`, moving `v0`) |
+| `packages/ci/portal/action.yml` | Git tag (nested, build-only decision-portal Action, ADR-0054; beginning with `v0.19.0`, moving `v0`; document only immutable `vX.Y.Z` pins) |
 | `ghcr.io/mbeacom/adrkit` | GitHub Container Registry (`vX.Y.Z`, moving `vX`, `latest`; begins with the first release containing ADR-0032) |
 
 `@adrkit/ci` stays private because GitHub executes the committed Action bundle
@@ -19,11 +20,12 @@ directly from the referenced repository ref.
 
 The root `action.yml` is the Marketplace alias for
 `packages/ci/action.yml`. GitHub lists only root Action metadata, so the queue
-Action intentionally remains nested. `scripts/marketplace-action-contract.test.ts`
+and portal Actions intentionally remain nested. Never advertise a root alias or
+`mbeacom/adrkit@v0` for the portal Action. `scripts/marketplace-action-contract.test.ts`
 keeps the two governing-decisions metadata contracts identical except for their
 different bundle paths.
 
-The coordinated lockstep surface is published; the current release is `v0.13.0`. `@adrkit/core`,
+The coordinated lockstep surface is published; the current release is `v0.20.1`. `@adrkit/core`,
 `@adrkit/evaluator`, and `@adrkit/cli` use GitHub Actions Trusted Publishing.
 `@adrkit/mcp` was created with the isolated one-time bootstrap path below; its
 Trusted Publisher and token-restriction cleanup must be completed before the
@@ -39,17 +41,21 @@ temporary `NPM_TOKEN` is removed from the protected `npm` environment.
 - Packages publish in dependency order: core, evaluator, CLI, MCP (`@adrkit/mcp`
   depends only on core, so it is appended last to preserve the list's
   chronological order).
-- Bun 1.3.14 builds and packs the artifacts.
+- Bun 1.4.2 builds and packs the artifacts.
 - Packed manifests contain no `workspace:` protocols.
 - Tarballs include compiled ESM, declarations, README, LICENSE, and NOTICE.
 - Installed tarballs run on Node.js 22 and 24 before publication.
 - npm Trusted Publishing supplies short-lived OIDC authentication and automatic
-  provenance. npm CLI 11.5.1 is used only as the registry transport because Bun
-  1.3.14 does not implement npm's OIDC exchange.
+  provenance. npm CLI 11.5.1 is used only as the registry transport because
+  `bun publish` in Bun 1.4.2 still offers no OIDC exchange or provenance.
 - A rerun skips an already-published package only when its registry integrity
   exactly matches the local tarball.
 - A lockstep GitHub release draft is created only after every npm package
   succeeds. Adapter releases remain immediately published.
+- Generated release notes start at the previous tag of the same kind
+  (`scripts/release-notes-start-tag.ts`): `v0.19.0` from the highest earlier
+  stable `v*` tag and `spec-kit-v0.1.6` from the highest earlier `spec-kit-v*`
+  tag, never from the latest release of the other kind or the moving `v0`.
 - A lockstep release cannot be published to Marketplace unless its tree contains
   the root entry point.
 - Publishing the stable lockstep draft triggers a finalization job that moves the
@@ -75,9 +81,13 @@ The public surface is:
 Patch releases must be backward compatible: no removals, renames, exit-code
 reclassification, or incompatible output/type-shape changes. Minor releases may
 carry breaking changes before `1.0.0`, but the release notes must call them out
-explicitly. Adding a runtime export is not breaking, but it intentionally expands
-the API: update the matching surface test and mention the addition in the
-release notes. Any `exports` map or runtime named-export change that is not
+explicitly. The CLI JSON is additive-only under ADR-0031 clause 5, with one
+amendment: under ADR-0059 clause 5, `adr lint --json` reports a log-qualified
+`relatesTo` or `conflictsWith` (`payments:0012`) as `federated-ref-unresolved`
+at `info`, not `dangling-relatesTo` (`error`) or `dangling-conflictsWith`
+(`warn`), so only the qualified `relatesTo` case lowers an exit code. Adding a
+runtime export is not breaking, but it intentionally expands the API: update
+the matching surface test and mention the addition in the release notes. Any `exports` map or runtime named-export change that is not
 accompanied by a surface-test update is a release blocker.
 
 `QueueReport.totalItems` carries an obligation the surface tests cannot see.
@@ -87,6 +97,61 @@ shields.io `dynamic/json` query (ADR-0025), so those consumers never imported
 renames, or reinterprets that field breaks badges in other people's
 repositories; call it out in the release notes and keep the v1 field emitted for
 at least one minor release.
+
+## Consumer contracts: `@adrkit/sdk` and the CLI JSON
+
+[ADR-0031](adr/0031-publish-a-narrow-consumer-sdk-as-the-contract-and-document-the-cli-json-as-its-s.md)
+names two contracts for code outside this repository, and attaches the
+additive-only obligation of ADR-0029 clause 11 to them instead of to
+`@adrkit/core`. Core's exports are the engine: the surface test pins them so
+each change is deliberate, but a downstream surface should bind to one of these
+two.
+
+**`@adrkit/sdk`** is the typed library contract: `openDecisions()` and a
+`DecisionSet` handle (`records`, `issues`, `get`, `queue`, `graph`,
+`governing`), with its own declared types and no re-export of core's. The
+surface, its counts, and the reasoning behind each entry are in
+[`docs/sdk-surface.md`](sdk-surface.md). It is implemented and **not
+published**. It stays at `0.0.0` with no `exports` or `files` and is absent
+from `RELEASE_PACKAGES`, until a later record authorizes publication
+(ADR-0031 clause 8, with the gates in
+[ADR-0053](adr/0053-implement-adrkit-sdk-over-core-s-kernels-and-accept-an-in-repo-consumer-as-its-r.md)
+decision 9). Once published it is versioned independently, as
+`@adrkit/spec-kit` is, and is additive-only: fields, options, and methods may
+be added, but none is removed, renamed, or reinterpreted. A core change reaches
+SDK consumers only through a deliberate edit to its mapping layer.
+
+**The CLI JSON** is the language-agnostic contract. Every `--json` shape below
+is a type core owns and serializes with `JSON.stringify(value, null, 2)` plus a
+trailing newline:
+
+| Command | Shape | Formatter |
+|---|---|---|
+| `adr queue --format json` | `QueueReport` v1 ([`queue-report.md`](../specs/007-arb-queue/contracts/queue-report.md)) | `formatQueueReportJson` |
+| `adr check --json` | `CheckOutcome` | serialized directly |
+| `adr explain --json` | `ExplainReport` | `formatExplainReportJson` |
+| `adr lint --json` | `LintReport` (`{ checked, findings }`) | `formatLintReportJson` |
+| `adr new --json` | `NewAdrReport` (`{ id, path }`) | `formatNewAdrReportJson` |
+| `adr graph --format json` | `{ nodes, edges }` | `renderJsonGraph` |
+
+It is additive-only too. A key may be added. Removing, renaming, or
+reinterpreting a key, or reclassifying an exit code, is a break. One
+exception is admitted, by
+[ADR-0059](adr/0059-aggregate-decision-corpora-across-an-organization-s-repositories-as-a-pinned-rea.md)
+clause 5: `adr lint --json` reports a log-qualified `relatesTo` or
+`conflictsWith` whose log is absent as `federated-ref-unresolved`. When
+`--as-of` is absent, `adr queue` uses core's `todayUtcDate()`, the one
+implementation of the default in
+[`cli-contract.md` §As-Of Resolution](../specs/007-arb-queue/contracts/cli-contract.md).
+
+Goldens pin these shapes. The conformance fixture,
+[`packages/core/test/conformance/golden/`](../packages/core/test/conformance/golden/README.md),
+is a fixed corpus with golden `adr queue` and `adr check` output (ADR-0030
+clause 5). The CLI and the SDK are both tested against it, and a downstream
+repository can run its `manifest.json` against the `adr` version it pins.
+`packages/cli/test/fixtures/json-report/` pins `explain`, `lint`, and `new`
+the same way. A change that has to regenerate a golden changes the contract.
+Say so in the CHANGELOG and the release notes.
 
 ## Local release simulation
 
@@ -167,7 +232,7 @@ everything that matters.
 | Tag | `v0.3.0` | `spec-kit-v0.1.0` |
 | Packages | core, evaluator, CLI, MCP (+ any adapter riding along) | exactly one adapter |
 | Installed-tarball smoke | runs | skipped — the smoke project imports the lockstep surface, and an adapter that ships no JavaScript has nothing for it to import |
-| `packages/ci/queue@v0` Action tag | updated after the draft is published | untouched |
+| `packages/ci/queue@v0` and `packages/ci/portal@v0` Action tag | updated after the draft is published | untouched |
 | `ghcr.io/mbeacom/adrkit` | published after the draft is published | untouched |
 | GitHub release | draft after npm; published manually with Marketplace | published immediately |
 
@@ -285,13 +350,15 @@ Three consequences follow, and all three bite at the wrong moment:
    claude plugin validate packages/adapters/agent-plugin
    claude plugin validate .claude-plugin/marketplace.json
    cd "$(mktemp -d)" && git init -q . && printf 'name: probe\nversion: 0.0.1\ndependencies:\n  apm:\n    - path: %s\n' "<repo>/packages/adapters/agent-plugin" > apm.yml
-   for t in claude copilot opencode; do apm install --target "$t"; done   # expect no warnings
+   for t in claude copilot opencode; do apm install --target "$t"; done   # expect no warning
    bun test packages/adapters/agent-plugin/test
    ```
 
    For a new workflow, also run the synthetic consumer case documented in
    `docs/reference-verification-agent-plugin.md`: install through a release-like
    host path, exercise the command, and compare the worktree before and after.
+   A new canvas also needs a headless SDK-host open (with
+   `requestCanvasRenderer: true`) plus one render in the Copilot app.
 
 3. **There is no yank.** Rolling back means shipping a *higher* version with the
    fix; a revert commit alone leaves every cached install untouched. Users on a
@@ -425,6 +492,8 @@ bootstrap described below.
 8. Confirm the workflow published all packages and created a **draft** lockstep
    GitHub release. It must not move the Action's `v0` tag or start `Publish
    container` yet.
+   Its generated notes should list the pull requests since the previous `v*`
+   release, including ones that shipped in an adapter release in between.
 9. Open that draft, select **Publish this Action to the GitHub Marketplace**,
    choose **Code review** as the primary category and **Code quality** as the
    secondary category, then publish the release with 2FA. Do not perform this
@@ -489,7 +558,11 @@ gh run list --workflow action-tag-recovery.yml --limit 1
 
 The workflow refuses a prerelease, draft, lightweight tag, tag whose commit is
 not on `main`, release without a successful `Release` run for the exact peeled
-commit, root-version mismatch, or tree without both committed Action bundles.
+commit, root-version mismatch, or tree without both committed Action bundles
+(`dist/index.js` and `dist/queue-action.js`). The third bundle,
+`dist/portal-action.js`, is required only when the tree contains
+`packages/ci/portal/action.yml`: releases from before the portal Action stay
+eligible targets for the same reason pre-Marketplace releases do.
 The root Marketplace entry point is deliberately not required here, so a bad
 first Marketplace-compatible release does not remove the last known-good
 recovery target for established nested consumers.
@@ -519,7 +592,10 @@ The API should report a lightweight tag (`type: commit`) at `target_commit`.
 Consumers do not need to change their workflow files. New runs resolve the moved
 tag; rerun any job that had already resolved the bad SHA. Consumers needing an
 immediate immutable containment pin can temporarily use `@<target_commit>`.
-This contains the two documented nested `@v0` references only. It does not alter
+This contains the documented nested `@v0` references only. Restoring `v0` to a
+release from before the portal Action removes `packages/ci/portal` from `@v0`
+until a later release brings it back, which is why the portal Action is
+documented with an immutable `vX.Y.Z` pin rather than `@v0`. It does not alter
 an immutable root Action tag or the Marketplace listing.
 
 ### Manual fallback when GitHub Actions is unavailable
@@ -540,6 +616,9 @@ git cat-file -e "$target_commit:packages/ci/action.yml"
 git cat-file -e "$target_commit:packages/ci/dist/index.js"
 git cat-file -e "$target_commit:packages/ci/queue/action.yml"
 git cat-file -e "$target_commit:packages/ci/dist/queue-action.js"
+if git cat-file -e "$target_commit:packages/ci/portal/action.yml" 2>/dev/null; then
+  git cat-file -e "$target_commit:packages/ci/dist/portal-action.js"
+fi
 git merge-base --is-ancestor "$target_commit" origin/main
 
 release=$(gh release view "$target" --json isDraft,isPrerelease)

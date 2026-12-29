@@ -151,10 +151,14 @@ function allowedDependenciesFor(packageName: string): Record<DependencySection, 
   }
 
   if (packageName === CI_SURFACE_PACKAGE) {
-    // The first-party CI surface may depend on core and the public GitHub Action
-    // toolkit only — never an adapter (enforced separately below).
+    // The first-party CI surface may depend on core, the public GitHub Action toolkit,
+    // and the private portal generator only — never an adapter (enforced separately
+    // below). `@adrkit/portal` is admitted for the nested portal Action
+    // (`packages/ci/portal`, ADR-0054 clause 2 and item 4), which bundles the generator.
+    // The SDK is deliberately *not* admitted directly: it reaches this bundle only
+    // through the portal, whose own entry above confines it to the SDK alone.
     return {
-      dependencies: new Set(['@adrkit/core', '@actions/core', '@actions/github']),
+      dependencies: new Set(['@adrkit/core', '@adrkit/portal', '@actions/core', '@actions/github']),
       devDependencies: new Set(['@types/bun']),
       peerDependencies: new Set(),
       optionalDependencies: new Set(),
@@ -195,6 +199,40 @@ function allowedDependenciesFor(packageName: string): Record<DependencySection, 
     // `check-deps.test.ts` rather than assumed.
     return {
       dependencies: new Set(['@adrkit/core']),
+      devDependencies: new Set(['@types/bun']),
+      peerDependencies: new Set(),
+      optionalDependencies: new Set(),
+    };
+  }
+
+  if (packageName === '@adrkit/portal') {
+    // ADR-0054's private static-portal generator, a non-adapter by location
+    // (`packages/portal/`). Clause 1: its only runtime dependency is the SDK. It never
+    // reaches `@adrkit/core` or `@adrkit/cli` directly; that is what makes it ADR-0031
+    // clause 8's real consumer rather than a second caller of core. ADR-0030 clause 1
+    // also keeps a Markdown library out: the body parser is in-house.
+    //
+    // This entry reads declarations only. A relative source import from
+    // `packages/portal` into `packages/adapters/**` (the board's layout and theme
+    // modules) would not be seen here, which is why ADR-0054 clause 11 copies those
+    // modules with an emit script instead of importing them.
+    return {
+      dependencies: new Set(['@adrkit/sdk']),
+      devDependencies: new Set(['@types/bun']),
+      peerDependencies: new Set(),
+      optionalDependencies: new Set(),
+    };
+  }
+
+  if (packageName === '@adrkit/server') {
+    // ADR-0055's private read-only REST server, a non-adapter by location
+    // (`packages/server/`). Clause 10: `node:http` and no framework, depending at run time
+    // on the SDK (the consumer contract) and the private portal (its pure builder and page
+    // assets only), and nothing else. Fact 4 of that record is why there is no HTTP
+    // framework: the MCP SDK v1 line shipped Express and Hono to a server that never ran
+    // them. It never reaches `@adrkit/core` or `@adrkit/cli` directly; the SDK is the door.
+    return {
+      dependencies: new Set(['@adrkit/sdk', '@adrkit/portal']),
       devDependencies: new Set(['@types/bun']),
       peerDependencies: new Set(),
       optionalDependencies: new Set(),

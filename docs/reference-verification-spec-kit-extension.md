@@ -49,7 +49,7 @@ the Phase 6 rung-2 evidence. It is **not** this monorepo.
 | `.extensionignore` at that ref | SHA-256 `f1a39b110fcc888ed32c9cfcdea50971caf4caef292350e0dfddf29482f26c0c` |
 | Validation script | `scripts/validate-spec-kit-extension.sh`, SHA-256 `c0bde9297f3fc7b535974b1c489f3be1ad4a985dc2b4d4c27883bd771b56082f` |
 | Validation workflow | `.github/workflows/spec-kit-extension.yml`, SHA-256 `5c2af3fc5d0e139d3445962f3a1bb98a232cac0750ff1a3edab3f9587a487a2a` |
-| Spec Kit versions exercised | `0.13.0`, `0.14.4`, `0.15.1` — the endpoints and midpoint of the range the manifest declared *at the time of this run*, `>=0.13.0,<0.16.0`. The manifest has since widened to `>=0.13.0,<1.1.0`; this workflow leg has not, and the gap is recorded in the addenda below. |
+| Spec Kit versions exercised | `0.13.0`, `0.14.4`, `0.15.1` — the endpoints and midpoint of the range the manifest declared *at the time of this run*, `>=0.13.0,<0.16.0`. The manifest has since widened to `>=0.13.0,<1.2.0`; this workflow leg has not, and the gap is recorded in the addenda below. |
 | `adr` CLI under test | published `@adrkit/cli@0.3.0` from npm — the surface a real consumer installs, not a workspace build |
 | Runner / runtimes | `ubuntu-latest`; Node 22; Python 3.12 |
 | Workflow permissions | `contents: read` only. No PAT, no repository secret, no write scope. |
@@ -230,3 +230,106 @@ under the weekly self-verifying gate remains the open follow-up; these runs are
 maintainer-session evidence, and the SSL trust store on the session host also
 prevented the catalog lookup inside `extension info` from resolving, which that
 command degraded past with exit 0.
+
+## 2026-10-09: install channel and command names, re-measured
+
+The sections above are untouched. Building a demo repository against Spec Kit
+1.0.5 found two documentation errors: the documented
+`specify extension add adrkit` failed, and the Copilot agent saw the commands
+as `/speckit-adrkit-check` and `/speckit-plan`, not the dotted names the docs
+used. This section records the maintainer-session measurement that settled
+both. Like the two addenda above, it is real installs against real upstream
+releases, and **not** a rung-2 matrix extension.
+
+Method: `uvx --from specify-cli==<version> specify …` on macOS, in throwaway
+projects made by `specify init <name> --integration <copilot|claude>
+--ignore-agent-tools --script sh` (plus `--non-interactive` on 1.0.x), with
+`NO_COLOR=1` and `GIT_CONFIG_GLOBAL=/dev/null`. The full matrix ran on `1.0.5`,
+`1.0.6`, and `1.0.13` (the newest release inside `<1.1.0`; PyPI's newest is
+`1.1.3`, outside the pin) for both integrations. `0.13.0`, `0.15.1`, and
+`0.16.5` were sampled for the catalog form, `--dev`, and what each integration
+writes; `0.13.0` and `0.16.5` (Copilot) also for `--from`. The archive is
+`https://github.com/mbeacom/adrkit/releases/download/spec-kit-v0.1.4/adrkit.zip`.
+
+| Evidence | Result |
+|---|---|
+| `specify extension add adrkit`, `0.16.5`, `1.0.5`, `1.0.6`, `1.0.13`, both integrations | exit 1: `Error: 'adrkit' was found in the 'community' catalog, which is discovery-only — a search surface, not an install source.` The message suggests `specify extension add adrkit --from <archive-url>`. |
+| `specify extension add adrkit`, `0.13.0` and `0.15.1`, both integrations | exit 1: `Error: 'adrkit' is available in the 'community' catalog but installation is not allowed from that catalog.` |
+| `specify extension add adrkit --from <archive>`, stdin `/dev/null` | an `⚠ Untrusted Source` panel ("You are installing an extension directly from an external URL, bypassing your trusted (install-allowed) extension catalogs."), then `Continue with installation? [y/N]: Aborted.`, exit 1. Same on every version tried. |
+| the same with `--force` | still prompts and aborts, exit 1. `extension add --help` lists only `--dev`, `--from`, `--force`, `--priority`; there is no `--yes`. |
+| `printf 'y\n' \| specify extension add adrkit --from <archive>` | exit 0, `✓ Extension installed successfully!`, `v0.1.4`, three commands listed, on `0.13.0`, `0.16.5`, `1.0.5`, `1.0.6`, `1.0.13` |
+| `specify init <name> --extension <archive> --trust-extension-urls --non-interactive` | exit 0 with `.specify/extensions/adrkit/` installed, on `1.0.5`, `1.0.6`, `1.0.13`. A prompt-free route for a new project only. |
+| `specify extension add --dev packages/adapters/spec-kit` | exit 0 on every version tried |
+| `https://github.com/mbeacom/adrkit/releases/latest/download/adrkit.zip` | `302` to `releases/download/v0.18.0/adrkit.zip`, then `404`. "Latest" follows the lockstep release, so there is no durable unversioned URL for the `spec-kit-v*` series. |
+
+What each integration writes for the three commands:
+
+| Integration and versions | Files | Name the agent sees |
+|---|---|---|
+| `claude`, `0.13.0`, `0.15.1`, `0.16.5`, `1.0.5`, `1.0.6`, `1.0.13` | `.claude/skills/speckit-adrkit-{context,check,draft}/SKILL.md` | `/speckit-adrkit-check` |
+| `copilot`, `0.16.5`, `1.0.5`, `1.0.6`, `1.0.13` | `.github/skills/speckit-adrkit-{context,check,draft}/SKILL.md` | `/speckit-adrkit-check` |
+| `copilot`, `0.13.0`, `0.15.1` | `.github/agents/speckit.adrkit.*.agent.md` and `.github/prompts/speckit.adrkit.*.prompt.md` | `/speckit.adrkit.check` |
+
+So the demo's report and the 2026-09-12 row ("all three commands registered")
+are both right: the commands register, as hyphenated skills. That row did not
+record names. The 2026-09-09 note says the skills rendering starts on
+"1.0.x"; it starts at `0.16.5` at the latest, the earliest skills-mode version
+sampled here.
+
+**The `after_plan` hook still resolves.** `.specify/extensions.yml` records
+`command: speckit.adrkit.check`, `optional: true`, `enabled: true` on every
+version. In skills mode, the generated `speckit-plan/SKILL.md` (both
+integrations, every skills-mode version sampled) tells the agent: "When
+constructing command invocations from hook command names, replace dots (`.`)
+with hyphens (`-`). For example, `speckit.git.commit` → `/speckit-git-commit`."
+So the offer names `/speckit-adrkit-check`, which exists. Nothing is
+functionally broken, and `extension.yml` and `commands/` are unchanged; the
+docs now give the install command that works and a per-integration name
+table. No live agent session drove `/speckit-plan` to watch the offer render,
+so that last step rests on the generated instruction, not on an observed run.
+
+## 2026-10-09: widening to the `1.1` line (`>=0.13.0,<1.2.0`)
+
+The sections above are untouched. Spec Kit 1.1.0 shipped on 2026-10-02 and
+1.1.3 is now PyPI's newest, so the `<1.1.0` gate fired as designed. This
+section records the maintainer-session re-verification that widened the pin to
+`<1.2.0` and moved `@adrkit/spec-kit` to 0.1.5. Like the addenda above, it is
+real installs against real upstream releases, and **not** a rung-2 matrix
+extension. No 1.2 release or tag exists as of this run.
+
+Method: the same as the section above, with `uvx` on Python 3.13. `1.1.0` is a
+GitHub release that never reached PyPI (PyPI goes from `1.0.13` to `1.1.1`), so
+it ran as `uvx --from git+https://github.com/github/spec-kit.git@v1.1.0
+specify`, as `1.0.0` did on 2026-09-09. `1.1.1`, `1.1.2`, and `1.1.3` ran from
+PyPI, except the 0.1.4 refusal runs on `1.1.3`, which used its git tag. The archive under test is the 0.1.5 `adrkit.zip` that
+`release:pack -- --only @adrkit/spec-kit --tag spec-kit-v0.1.5` and
+`scripts/pack-extension-zip.ts` produce, served from `http://127.0.0.1`,
+because the `spec-kit-v0.1.5` release asset does not exist until the tag is
+pushed. The scripts ran against a four-record fixture corpus with the published
+`@adrkit/cli` 0.18.0 as `ADRKIT_CLI`.
+
+| Evidence | Result |
+|---|---|
+| 0.1.4 on `1.1.0` and `1.1.3`, both integrations: `printf 'y\n' \| specify extension add adrkit --from …/spec-kit-v0.1.4/adrkit.zip`, and `extension add --dev` of the unchanged tree | exit 1 on all eight: `Compatibility Error: Extension requires spec-kit >=0.13.0,<1.1.0, but 1.1.3 is installed.` (`1.1.0` on that version), then `Upgrade spec-kit with: uv tool install specify-cli --force --from git+https://github.com/github/spec-kit.git`. The fail-loud gate works on both install routes. |
+| `extensions/EXTENSION-API-REFERENCE.md`, `v0.16.5` → `v1.1.3` | byte-identical (SHA-256 `cb037d69fe62c7d8…`, 896 lines) at `v0.16.5`, `v1.0.4`, `v1.0.6`, `v1.0.13`, `v1.1.0`, `v1.1.1`, `v1.1.2`. `v1.1.3` (`a54e2239e1fd4de6…`, 907 lines) adds one block listing the bundled `bug` extension's `before_/after_bug_{assess,fix,test}` events. Additive. |
+| Loader, `v1.0.13` → `v1.1.3` (`extensions/__init__.py`, `command_add.py`, `agents.py`) | three feature commits: generic-integration command and skill registration (#4785), exact catalog release selection (#4726), and catalog-installed external agent adapters (#4862), plus install rollback that unregisters hooks if a later step fails. `SpecifierSet` version parsing and `.extensionignore` handling are untouched. The one new refusal, an archive whose id or version disagrees with the catalog entry it was selected from, applies only to catalog installs, which the community catalog does not allow. |
+| `specify extension add --dev` (0.1.5 tree), `1.1.0` and `1.1.3` × `copilot` and `claude`; `1.1.1` and `1.1.2` × `copilot` | exit 0 on all six. `extension list` reports `v0.1.5`. Installed tree: `LICENSE`, `NOTICE`, `README.md`, `commands/`, `extension.yml`, `scripts/`, plus the loader's `.specify-dev/`. No `test/`, `tsconfig.json`, `package.json`, or `node_modules/`. |
+| `printf 'y\n' \| specify extension add adrkit --from <0.1.5 archive>`, same six | exit 0, `✓ Extension installed successfully!`, `v0.1.5`, three commands listed. The `⚠ Untrusted Source` question is unchanged. |
+| `specify init <name> --extension <0.1.5 archive> --trust-extension-urls --non-interactive`, same six | exit 0, `.specify/extensions/adrkit/` installed |
+| `specify extension add adrkit` (catalog form), `1.1.0` and `1.1.3` | exit 1, the same discovery-only error as `0.16.5`–`1.0.13`. `extension search adrkit` lists `v0.1.4`: the 0.1.4 catalog update ([github/spec-kit#4571](https://github.com/github/spec-kit/issues/4571)) was applied 2026-09-15. |
+| Commands registered | `.github/skills/speckit-adrkit-{context,check,draft}/` under Copilot and `.claude/skills/speckit-adrkit-{context,check,draft}/` under Claude, on every 1.1.x run. You type `/speckit-adrkit-check`, as on `1.0.x`. Skill metadata credits `author: Mark Beacom (@mbeacom)`. Its `source` field is `extension:adrkit` under Copilot and `adrkit:commands/check.md` under Claude, the same split as on `1.0.13`. |
+| `after_plan` hook | `.specify/extensions.yml` records `command: speckit.adrkit.check`, `enabled: true`, `optional: true`, `priority: 10` on every run. The generated `speckit-plan/SKILL.md` still says "replace dots (`.`) with hyphens (`-`)". On `1.1.2` and `1.1.3`, `extension info adrkit --json` (new in 1.1.2) reports `hooks: [{trigger: after_plan, targetCommand: speckit.adrkit.check, optional: true}]` and the three commands. `1.1.0` and `1.1.1` reject `--json` with exit 2. |
+| Scripts from `.specify/extensions/adrkit/scripts/`, every 1.1.x run | `context.sh` with no paths: exit 0, a QueueReport v1 JSON document. `context.sh src/net/client.ts`: exit 0, governed by `0001`, `0002`, `0003`. `check.sh src/net/client.ts`: exit 0, the `==> adrkit:check` section, and on stderr the stated omission of routing because `ADRKIT_SNAPSHOT` is unset. |
+| Extension test suite | No test drives Spec Kit itself. The version-dependent assertion is the pin in `test/manifest.test.ts`, which failed on `<1.2.0` before its expectation moved. The two version-agreement tests (`package.json` vs `extension.yml`, and the README and site archive URL vs `extension.yml`) failed when only `extension.yml` moved to 0.1.5. |
+
+Nothing in `commands/` or `scripts/` changed; 1.1.x needed only the pin.
+
+**The README URL points at an asset that does not exist yet.** The guard
+from 2026-10-09 ties the README and site URL to `extension.yml`'s version, so
+both now name `spec-kit-v0.1.5/adrkit.zip`, which returns 404 until the tag is
+pushed. Merge and tag together.
+
+**Limitation (unchanged)**: the dogfood workflow's three legs still exercise
+`0.13.0`/`0.14.4`/`0.15.1`. No live agent session drove `/speckit-plan` on
+1.1.x to watch the hook offer render; that rests on the generated instruction
+and the recorded hook, as on 1.0.x.

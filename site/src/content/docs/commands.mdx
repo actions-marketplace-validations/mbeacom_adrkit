@@ -17,10 +17,14 @@ adr migrate --from madr [--dir docs/adr] [--dry-run] [--rename] [--json]
 adr new <title> [--status draft] [--dir docs/adr] [--json]
 adr graph [--dir docs/adr] [--format auto|terminal|dot|json|mermaid]
           [--focus ID] [--kind supersedes|relatesTo|conflictsWith]
-adr explain <path> [--dir docs/adr] [--json]
+adr explain <path> [--dir docs/adr] [--json] [--as-of <date|ref>]
 adr check <files...> [--dir docs/adr] [--json]
 adr evaluate <proposal-path> --snapshot <bundle.json> --date YYYY-MM-DD [--json] [--dir docs/adr]
-adr queue [--dir docs/adr] [--as-of YYYY-MM-DD] [--format markdown|json]
+adr queue [--dir docs/adr] [--as-of YYYY-MM-DD] [--format auto|terminal|markdown|json]
+adr approve <id> --by <identity> [--dir docs/adr] [--json]
+adr object <id> --by <identity> --summary <text> [--dir docs/adr] [--json]
+adr resolve <id> --objection <n> --by <identity> [--dir docs/adr] [--json]
+adr accept <id> --by <identity> [--dir docs/adr] [--json]
 adr completion <bash|zsh|fish>
 
 adr help [command]        Show help, or help for one command
@@ -199,11 +203,69 @@ Decisions governing src/services/sync/retry.ts:
 | Option | Meaning |
 |---|---|
 | `--dir <path>` | ADR corpus directory (default: `docs/adr`) |
-| `--json` | Emit `{ path, governedBy, governing, activeProposals, history, markers, findings }` |
+| `--as-of <date\|ref>` | Report standing as of a past date — see [time travel](#time-travel-with---as-of) |
+| `--json` | Emit `{ path, governedBy, governing, activeProposals, history, markers, findings }`, plus `asOf` when `--as-of` is given |
 | `--help` | Show help and exit |
 
 **Exit codes:** `0` explained · `1` corpus has error findings · `2` usage error
-(invalid invocation or unreachable corpus directory).
+(invalid invocation, unreachable corpus directory, or an `--as-of` value that is
+neither a date nor a resolvable git ref).
+
+### Time travel with `--as-of`
+
+*"Which decisions governed this file when this code was written?"* Every record
+carries a `date`, and a superseded record names its successor, so a valid-time
+window is derivable with **no schema change**: it opens on the record's own
+`date` and closes on its immediate successor's.
+
+```
+adr explain src/auth/session.ts --as-of 2026-03-01
+adr explain src/auth/session.ts --as-of a1b2c3d
+```
+
+```
+As of 2026-03-01
+Note: matchers and @adr markers are read from today’s corpus and working tree; only standing is re-dated.
+Decisions governing src/auth/session.ts as of 2026-03-01:
+  0007  [superseded] Use JWT sessions (superseded by 0019)
+    in force 2026-01-15 → 2026-06-01 (closed by 0019)
+    via path: src/auth/**
+Not yet recorded as of 2026-03-01:
+  0019  [accepted] Use opaque server sessions
+    recorded 2026-06-01
+```
+
+The bracketed status is the record's status **now**; the window underneath is
+what placed it on that date. Both are true at once, and in `--json` they appear
+side by side as `bucket` (present) and `standing` (as of).
+
+- **A date is tried before a git ref.** `YYYY-MM-DD` or an ISO datetime with an
+  explicit timezone is read as a date. Anything else is resolved with
+  `git rev-parse --verify <ref>^{commit}` in the current directory and dated by
+  that commit's **committer** date (`%cI`). A tag named `2026-03-01` therefore
+  reads as a date rather than as that tag. A timezone-less datetime is rejected
+  outright, in the same words [`adr queue`](#adr-queue) uses.
+- **Windows are half-open**, `[opens, closes)`. The successor owns its own start
+  day, so exactly one record along a supersession chain is in force on any date.
+- **`deprecated` is reported as `undetermined`.** The schema allows
+  `supersededBy` only on `superseded`, so a deprecated record records no date it
+  stopped governing and the corpus cannot say. A `rejected` record is history on
+  every date, because it was in force on none. Both come with an advisory
+  finding that never changes the exit code.
+- **`--as-of` re-dates the corpus, never the working tree.** Which decisions
+  reach the path is still read from today's records and today's file contents;
+  only their standing is re-dated. Reading file contents at a past ref is a
+  strictly larger contract and is deliberately not attempted. Because the
+  evidence lines (`via path:`, `declared by …`) are the one thing that is *not*
+  re-dated, the view says so in a note under its header.
+- **A marker accurate on that date is not stale.** `@adr 0007` naming a record
+  that was in force on 2026-03-01 raises no `stale-marker` warning under
+  `--as-of 2026-03-01`. The present-tense diagnostic is unchanged.
+- **It is additive.** Without the flag nothing changes. With it, `--json` gains
+  an `asOf` block carrying `governing`, `activeProposals`, `history`,
+  `notYetRecorded`, and `undetermined`, each decision annotated with its
+  `window` and `standing`; the present-tense top-level keys keep their meaning
+  ([ADR-0039](https://github.com/mbeacom/adrkit/blob/main/docs/adr/0039-derive-a-valid-time-window-from-date-and-supersession-and-resolve-a-git-ref-at-th.md)).
 
 ### Inbound `@adr` markers
 
@@ -245,7 +307,8 @@ export function syncOnce() { … }
   declarations were omitted.
 - **Nothing enters the record.** The edge is discovered when you run `explain` or `check`.
   There is no schema change and no new `affects` matcher type
-  ([ADR-0021](https://github.com/mbeacom/adrkit/blob/main/docs/adr/0021-resolve-inbound-source-annotations-without-changing-the-schema.md)).
+  ([ADR-0022](https://github.com/mbeacom/adrkit/blob/main/docs/adr/0022-scan-inbound-markers-in-check-and-ci-without-giving-them-exit-code-authority.md),
+  which supersedes ADR-0021).
 
 A marker naming a record the corpus does not have is a `dangling-marker`
 finding at `warn`. A log-qualified marker is `marker-unresolvable` at `info` —
@@ -359,12 +422,108 @@ managed-issue Action.
 |---|---|
 | `--dir <path>` | ADR corpus directory (default: `docs/adr`) |
 | `--as-of <date>` | UTC calendar date for SLA computation (default: today, UTC). Accepts `YYYY-MM-DD` or an ISO datetime with an explicit timezone (e.g. `2026-01-08T00:00:00Z`); timezone-less datetimes are rejected. |
-| `--format markdown\|json` | Output format (default: `markdown`) |
+| `--format auto\|terminal\|markdown\|json` | Output format (default: `auto` — the terminal view on a TTY, the canonical Markdown report when piped, redirected, or captured) |
 | `--help` | Show help and exit |
 
 **Exit codes:** `0` report, no error findings · `1` report emitted with
 error-severity corpus findings · `2` usage error (invalid flag/value or
 unreachable corpus directory).
+
+In a terminal the queue prints a width-aware list: each item's SLA state and
+days to its deadline, its tier, approvals against quorum, objections, and the
+next step — either the `adr accept` command to run or the reason acceptance is
+blocked. Anything that captures stdout still receives the Markdown report byte
+for byte, so CI, the managed-issue Action, and agents see no change. Pass
+`--format terminal` or `--format markdown` to choose explicitly.
+
+## adr accept
+
+Accept a `proposed` record as its named ratifier. It writes, as do `new`,
+`migrate`, and the review commands below
+([ADR-0044](/adr/0044-ratify-a-proposed-record-with-adr-accept-and-present-the-queue-for-terminals/), accepted).
+
+```bash
+adr queue                          # see what is waiting
+adr accept 0044 --by @octocat      # ratify one record
+```
+
+It sets `status: accepted`, `provenance.ratifiedBy`, and `review.decidedAt`
+(the current UTC time, with seconds), and changes no other line of the file.
+Nothing is committed: review the diff and open a pull request, as you would for
+any record. `--by` is required and is never inferred from git or the
+environment, because naming who ratified the decision is the point.
+
+It refuses, exits `1`, and leaves the file untouched when the record is not
+`proposed`, has an unresolved objection, has fewer distinct approvers than its
+`review.quorum` (`@bob` and `@Bob` count once), already has lint errors, or would not be a valid accepted
+record — for example, one with no `deciders`. `--by` never counts as an
+approval.
+
+| Option | Meaning |
+|---|---|
+| `<id>` | ADR id as shown by `adr queue`; `44` and `ADR-0044` also resolve to `0044` |
+| `--by <identity>` | Required. `@handle`, `team:slug`, or an email address |
+| `--dir <path>` | ADR corpus directory (default: `docs/adr`) |
+| `--json` | Emit `{ id, path, status, ratifiedBy, decidedAt }` |
+| `--help` | Show help and exit |
+
+**Exit codes:** `0` accepted · `1` refused, record unchanged · `2` usage error
+(missing or malformed `--by`, unknown id, or unreachable corpus directory).
+
+<Aside type="note" title="Agents do not ratify">
+	The adrkit agent plugin, the Spec Kit extension, and the MCP server never run
+	`adr accept`. An agent can tell you it is the next step; accepting a decision
+	stays a human act.
+</Aside>
+
+## adr approve, adr object, adr resolve
+
+Record review state on a `proposed` record under your identity
+([ADR-0051](/adr/0051-record-review-state-with-adr-approve-adr-object-and-adr-resolve/), accepted).
+`adr queue` shows the resulting approval and objection counts, and
+`adr accept` reads them.
+
+```bash
+adr approve 0044 --by @octocat                                  # add an approval
+adr object 0044 --by @hubot --summary "Needs a load test first" # raise an objection
+adr resolve 0044 --objection 1 --by @hubot                      # resolve your own objection
+```
+
+- `adr approve` adds `--by` to `review.approvals`.
+- `adr object` appends `{ by, summary, resolved: false }` to
+  `review.objections`. The summary is one line of at most 500 characters, with
+  no control characters, and is always written quoted.
+- `adr resolve` sets `resolved: true` on objection `n`, counting from 1 in file
+  order. Only the objector may resolve an objection: `--by` must equal its
+  `by`.
+
+Each changes only the list it owns and no other line, keeps a flow list
+(`[...]`) a flow list, and commits nothing. A repeat writes nothing and exits
+`0`: approving twice, raising the same open objection twice, or resolving a
+resolved objection. `--by` is required and is never inferred, and identities
+compare case-insensitively: `@Bob` after `@bob` is the same approval, and the
+objector may resolve under either spelling.
+
+| Option | Meaning |
+|---|---|
+| `<id>` | ADR id as shown by `adr queue`; `44` and `ADR-0044` also resolve to `0044` |
+| `--by <identity>` | Required. `@handle`, `team:slug`, or an email address |
+| `--summary <text>` | `adr object` only. Required, one line, at most 500 characters, no control or invisible characters |
+| `--objection <n>` | `adr resolve` only. Required, a whole number from 1 |
+| `--dir <path>` | ADR corpus directory (default: `docs/adr`) |
+| `--json` | Emit `{ id, path, by, changed, approvals }` (approve) or `{ id, path, by, changed, objection }` (object, resolve) |
+| `--help` | Show help and exit |
+
+**Exit codes:** `0` written, or already in that state · `1` refused, record
+unchanged (not `proposed`, lint errors, no such objection, not the objector,
+or a layout it cannot edit safely) · `2` usage error (missing or malformed
+`--by`, `--summary`, or `--objection`, unknown id, or unreachable corpus
+directory).
+
+<Aside type="note" title="Agents do not review">
+	No agent surface runs these commands: they record a person's review. An agent
+	can tell you that one is the next step.
+</Aside>
 
 ## adr completion
 

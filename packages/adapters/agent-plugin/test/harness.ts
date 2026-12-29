@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +26,18 @@ export const COMMANDS = [
 ] as const;
 export const AGENTS = ['decision-checker'] as const;
 export const SKILLS = ['decision-memory', 'decision-backfill'] as const;
+
+/**
+ * Every executable file under `extensions/`, found on disk rather than listed,
+ * so a new file cannot escape the import and write-boundary checks by being
+ * forgotten here.
+ */
+export function extensionFiles(): string[] {
+  return readdirSync(join(packageRoot, 'extensions'), { recursive: true, encoding: 'utf8' })
+    .filter((path) => /\.(?:c|m)?[jt]s$/.test(path))
+    .map((path) => join(packageRoot, 'extensions', path))
+    .sort();
+}
 
 export function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
@@ -57,3 +69,13 @@ export function frontmatterOf(text: string): string {
   const end = text.indexOf('\n---', 3);
   return end === -1 ? '' : text.slice(4, end + 1);
 }
+
+/** What `git rev-parse --is-inside-work-tree` prints in a real work tree. */
+export const INSIDE_WORK_TREE = { stdout: 'true\n', stderr: '', exitCode: 0 };
+
+/**
+ * Is this the work-tree probe `collectChangedFiles` runs before it lists the
+ * change (0.9.1)? Fakes that answer every git call alike answer this one with
+ * INSIDE_WORK_TREE, so the listings they script stay what the test reads.
+ */
+export const isWorkTreeProbe = (command: string, args: readonly string[]) => command === 'git' && args[0] === 'rev-parse';

@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import {
   AGENTS,
   COMMANDS,
   SKILLS,
+  extensionFiles,
   frontmatterOf,
   marketplacePath,
   packageRoot,
@@ -618,6 +619,52 @@ describe('claims match the artifact', () => {
   });
 });
 
+const REVIEW_VERBS = ['approve', 'object', 'resolve'] as const;
+
+/**
+ * The one module allowed to name the review verbs (ADR-0052): the decision
+ * board's page-POST handler. It is never imported by anything a model can call.
+ */
+const REVIEW_WRITE_MODULE = 'board-review-write.mjs';
+const REVIEW_VERB_EXCEPTIONS = [join('extensions', 'adrkit', REVIEW_WRITE_MODULE)];
+
+function components(): string[] {
+  return [
+    ...COMMANDS.map((command) => join(packageRoot, 'commands', `${command}.md`)),
+    ...AGENTS.map((agent) => join(packageRoot, 'agents', `${agent}.md`)),
+    ...SKILLS.map((skill) => join(packageRoot, 'skills', skill, 'SKILL.md')),
+    ...extensionFiles(),
+  ];
+}
+
+/**
+ * Whether `text` names one of `verbs` as a CLI invocation: in an argument array
+ * (`['approve', …]`, but not a JSON-schema type list), as a tool name
+ * (`adr_approve`), or after `adr`, `$ADRKIT_CLI`, or `@adrkit/cli` across any
+ * whitespace or invisible format character, in any case.
+ */
+function mentionsVerb(text: string, verbs: readonly string[]): boolean {
+  const alt = verbs.join('|');
+  // A JSON-schema type list such as `['object', 'null']` is a type, not a call; drop
+  // lists made only of type words before looking for a quoted verb.
+  // Items are separated by a required comma, so the match cannot backtrack
+  // exponentially (CodeQL js/redos).
+  const type = `['"\`](?:null|string|array|number|boolean|integer|object)['"\`]`;
+  const code = text.replace(new RegExp(`\\[\\s*${type}(?:\\s*,\\s*${type})*(?:\\s*,)?\\s*\\]`, 'g'), '');
+  return [
+    // The verb as a quoted array element or call argument: `['approve']`,
+    // `[cli, 'approve', id]`, `args.push('approve')`, `` [`resolve`, id] ``.
+    new RegExp(`[\\[,(]\\s*['"\`](?:${alt})['"\`]\\s*[,\\])]`),
+    // The verb assigned to a name a template then interpolates: `const verb = 'approve'`.
+    new RegExp(`(?<![=!<>])=\\s*['"\`](?:${alt})['"\`]`),
+    // A tool named after the verb: `adr_approve`.
+    new RegExp(`\\badr_(?:${alt})\\b`, 'i'),
+    // A shell or template call: after `adr`, `$ADRKIT_CLI`, `@adrkit/cli`, or a
+    // `${…}` placeholder, across whitespace and invisible characters, in any case.
+    new RegExp(`(?:\\badr|ADRKIT_CLI\\}?"?|@adrkit\\/cli|\\$\\{[^}]*\\})[\\s\\p{Cf}]+(?:${alt})\\b`, 'iu'),
+  ].some((pattern) => pattern.test(code));
+}
+
 describe('write boundary', () => {  test('exactly one command writes, and it is adr-draft', () => {
     // The same rule the Spec Kit adapter enforces: a governance tool that
     // writes as a side effect of being consulted is a governance tool people
@@ -627,6 +674,128 @@ describe('write boundary', () => {  test('exactly one command writes, and it is 
       /\badr new\b/.test(readFileSync(join(packageRoot, 'commands', `${command}.md`), 'utf8')),
     );
     expect(writers).toEqual(['adr-draft']);
+  });
+
+  test('no component runs adr accept', () => {
+    // Ratification is a human act (ADR-0044). An agent may tell a person that
+    // `adr accept <id> --by <identity>` is the next step; no command, skill, or
+    // agent in this plugin may take it. Any mention at all is treated as a
+    // violation, because a host model reads an example as an instruction. The
+    // workflow extension is covered too: it builds prompts for the
+    // decision-checker, and it runs code outside Copilot's permission prompts.
+    const all = components();
+    expect(all.some((path) => path.endsWith('extension.mjs'))).toBe(true);
+    // The review-write module is covered here too: its exception is for the
+    // three review verbs only, never for ratification.
+    for (const module of ['tools.mjs', 'hooks.mjs', 'canvas.mjs', 'board.mjs', 'board-page.mjs', REVIEW_WRITE_MODULE]) {
+      expect({ module, covered: all.some((path) => path.endsWith(module)) }).toEqual({ module, covered: true });
+    }
+    const runners = all.filter((path) => mentionsVerb(readFileSync(path, 'utf8'), ['accept']));
+    expect(runners).toEqual([]);
+  });
+
+  test('no component runs adr approve, adr object, or adr resolve', () => {
+    // These record human review state under a person's identity (ADR-0051). No
+    // skill, agent, command, or extension module may run them on a model's
+    // initiative, and, as with `adr accept`, any mention counts, because a host
+    // model reads an example as an instruction. Every extension module is
+    // guarded, the canvas included: its `actions` are model-callable. There is
+    // exactly one exception (ADR-0052): the decision board's review-write
+    // module, which holds the page's POST handler and nothing a model can call.
+    const runners = components().filter((path) => mentionsVerb(readFileSync(path, 'utf8'), REVIEW_VERBS));
+    expect(runners.map((path) => relative(packageRoot, path))).toEqual(REVIEW_VERB_EXCEPTIONS);
+  });
+
+  test('the review-verb exception covers exactly one module, which exists and names the verbs', () => {
+    // An exception for a file that no longer names the verbs, or a second
+    // exempt file, would be a guard that quietly widened.
+    expect(REVIEW_VERB_EXCEPTIONS).toEqual([join('extensions', 'adrkit', REVIEW_WRITE_MODULE)]);
+    const exempt = join(packageRoot, 'extensions', 'adrkit', REVIEW_WRITE_MODULE);
+    expect(extensionFiles()).toContain(exempt);
+    expect(mentionsVerb(readFileSync(exempt, 'utf8'), REVIEW_VERBS)).toBe(true);
+  });
+
+  test('a review verb planted anywhere else is still caught, the board and its actions included', () => {
+    // The exception is by path, so the same text in any other module fails.
+    // Planted into the real sources, as an action handler would hold it.
+    const plants = [
+      ["board.mjs", "    actions: [\n      { name: 'record', handler: (ctx) => run(cli, ['approve', ctx.input.id, '--by', who]) },"],
+      ['board.mjs', "const verb = 'resolve';"],
+      ['board-page.mjs', "post('/api/review', { verb: 'x' }); run([`object`, id])"],
+      ['tools.mjs', "{ name: 'adr_approve' }"],
+      ['hooks.mjs', '"$ADRKIT_CLI" approve 0007 --by @me'],
+      ['canvas.mjs', "args.push('resolve', id)"],
+    ] as const;
+    for (const [module, plant] of plants) {
+      const source = readFileSync(join(packageRoot, 'extensions', 'adrkit', module), 'utf8');
+      expect({ module, clean: mentionsVerb(source, REVIEW_VERBS) }).toEqual({ module, clean: false });
+      const planted = source.replace('    actions: [', plant) === source ? `${source}\n${plant}\n` : source.replace('    actions: [', plant);
+      expect({ module, plant, caught: mentionsVerb(planted, REVIEW_VERBS) }).toEqual({ module, plant, caught: true });
+    }
+    // Ratification gets no exception, even in the exempt module.
+    const exempt = readFileSync(join(packageRoot, 'extensions', 'adrkit', REVIEW_WRITE_MODULE), 'utf8');
+    expect(mentionsVerb(exempt, ['accept'])).toBe(false);
+    expect(mentionsVerb(`${exempt}\nconst sub = 'accept';\n`, ['accept'])).toBe(true);
+  });
+
+  test('the type-list filter runs in linear time (CodeQL js/redos)', () => {
+    // `["null"` then many tab-separated `"null"`s with no closing bracket made the
+    // first type-list filter backtrack exponentially: about 4x per two more items.
+    const adversarial = `["null"${'\t"null"'.repeat(28)}`;
+    const started = performance.now();
+    expect(mentionsVerb(adversarial, REVIEW_VERBS)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  test('the writing-verb guard catches every spelling a component would use', () => {
+    // A prose-only pattern is green while checking nothing for the forms that
+    // matter: an extension spawns the CLI with an argument array, names a tool
+    // after the verb, or calls it through $ADRKIT_CLI or the package name.
+    const plants = [
+      "runAdr('adr_approve', ['approve', id, '--by', by], options)",
+      "spawn(cli, ['object', id, '--by', by, '--summary', s])",
+      'adr_resolve',
+      '"$ADRKIT_CLI" approve 0007 --by @me',
+      '${ADRKIT_CLI} resolve 0007 --objection 1 --by @me',
+      'bunx @adrkit/cli approve 0007 --by @me',
+      'adr\u200bapprove 0007',
+      'adr Approve 0007',
+      'adr resolve 0007',
+      "runAdr(['approve'])",
+      "spawn(node, [cli, 'approve', id, '--by', by])",
+      "args.push('resolve', id)",
+      'run([`object`, id])',
+      'run(`${cli} approve ${id}`)',
+      "const verb = 'approve'; run(`adr ${verb} ${id}`)",
+    ];
+    for (const plant of plants) {
+      expect({ plant, caught: mentionsVerb(plant, REVIEW_VERBS) }).toEqual({ plant, caught: true });
+    }
+    expect(mentionsVerb("['accept', id, '--by', by]", ['accept'])).toBe(true);
+    // Idioms the plugin really uses must not trip it.
+    for (const idiom of [
+      "typeof value === 'object'",
+      "type: ['object', 'null']",
+      "type: ['null', 'object']",
+      "{ type: 'object', properties: {} }",
+      "if (kind !== 'object') return",
+      "case 'object':",
+      "runAdr('adr_check', ['check', '--json'])",
+      'resolve the path',
+      'new Promise((resolve) => setTimeout(resolve, 10))',
+      '`${count} objects`',
+    ]) {
+      expect({ idiom, caught: mentionsVerb(idiom, REVIEW_VERBS) }).toEqual({ idiom, caught: false });
+    }
+  });
+
+  test('the workflow extension names no writing command at all', () => {
+    // `adr-draft` may run `adr new`; the workflow is read-only (ADR-0045) and
+    // writes nothing, so neither creating nor migrating a record may appear.
+    const writers = extensionFiles().filter((path) =>
+      /\badr (?:new|migrate)\b/.test(readFileSync(path, 'utf8')),
+    );
+    expect(writers).toEqual([]);
   });
 
   test('the read-only agent states its own boundary', () => {

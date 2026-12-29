@@ -49,6 +49,26 @@ describe('extension manifest', () => {
     });
   });
 
+  test('the documented install archive names this version', () => {
+    // The community catalog is discovery-only, so the docs install from a
+    // release archive whose URL carries the version. A release that bumped
+    // extension.yml without these URLs would tell every reader to install the
+    // previous archive. Count the URLs first, so a doc that dropped them all
+    // cannot pass by having nothing to compare.
+    const docs = [
+      join(packageRoot, 'README.md'),
+      join(packageRoot, '..', '..', '..', 'site', 'src', 'content', 'docs', 'spec-kit.mdx'),
+    ];
+    const url = /releases\/download\/spec-kit-v([^/\s]+)\/adrkit\.zip/g;
+    for (const path of docs) {
+      const versions = [...readFileSync(path, 'utf8').matchAll(url)].map((match) => match[1]);
+      expect({ path, count: versions.length > 0 }).toEqual({ path, count: true });
+      for (const version of versions) {
+        expect({ path, version }).toEqual({ path, version: manifest.extension.version });
+      }
+    }
+  });
+
   test('description stays under the 200-character upstream limit', () => {
     // Asserting the real length, not just the bound, so a description that
     // silently emptied out cannot pass this by being trivially short.
@@ -65,12 +85,13 @@ describe('extension manifest', () => {
   test('speckit_version is a bounded specifier, not a bare version', () => {
     // Bounded on both ends on purpose, and the upper bound is a verification
     // boundary rather than a guess: installed and rendered against 0.13.0
-    // (spike 008), 0.14.4, 0.15.1, 0.16.5, 1.0.0, and 1.0.4–1.0.6. The upstream API
+    // (spike 008), 0.14.4, 0.15.1, 0.16.5, 1.0.0, 1.0.4–1.0.6, 1.0.13, and
+    // 1.1.0–1.1.3. The upstream API
     // reference changed only additively across that span and the loader never
     // removed behavior this extension uses. Raising it means re-verifying
     // against the new minor first — breaking loudly on an unverified one is
     // ADR-0007's intended adapter behavior.
-    expect(manifest.requires.speckit_version).toBe('>=0.13.0,<1.1.0');
+    expect(manifest.requires.speckit_version).toBe('>=0.13.0,<1.2.0');
   });
 
   test('declares the adr CLI as a required tool', () => {

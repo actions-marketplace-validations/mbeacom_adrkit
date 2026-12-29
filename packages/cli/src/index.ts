@@ -4,20 +4,27 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { readdir } from 'node:fs/promises';
 import {
   buildAdrGraph,
+  buildExplainReport,
+  buildLintReport,
+  buildNewAdrReport,
   bucketDecisions,
   checkChanges,
   countFindings,
   createAdr,
   exitCodeForFindings,
   filterAdrGraph,
+  formatExplainReportJson,
+  formatLintReportJson,
+  formatNewAdrReportJson,
+  isInvertedWindow,
   lintCorpus,
   MARKER_DECLARATION_FILE_CAP,
-  MARKER_HEADER_WINDOW_BYTES,
   mergeSourceDeclarations,
   migrateMadr,
   readSourceMarkers,
   readSourceMarkersBatch,
   resolveAffects,
+  resolveDecisionsAsOf,
   resolveSourceMarkers,
   renderDotGraph,
   renderJsonGraph,
@@ -25,11 +32,14 @@ import {
   ScaffoldError,
   sortFindings,
   toGoverningDecisions,
+  type DecisionAsOf,
+  type DecisionsAsOf,
   type ExplainedDecision,
   type Finding,
   type SourceMarkerBatchScan,
   type SourceMarkerScan,
 } from '@adrkit/core';
+import { asOfFailureMessage, resolveExplainAsOf, type ResolvedAsOf } from './as-of.ts';
 import { evaluate } from './evaluate.ts';
 import { renderTerminalGraph, resolveGraphFormat } from './graph.ts';
 import { closestCandidate } from './recovery.ts';
@@ -55,6 +65,8 @@ import {
   type CorpusDirectoryErrorKind,
 } from './errors.ts';
 import { QUEUE_USAGE, runQueue } from './queue.ts';
+import { ACCEPT_USAGE, runAccept } from './accept.ts';
+import { APPROVE_USAGE, OBJECT_USAGE, RESOLVE_USAGE, runApprove, runObject, runResolve } from './review-commands.ts';
 import { isMainModule } from './main-module.ts';
 import { getPresentation, setPresentation, styleUsageBlock, type ColorMode, type StreamStyle } from './presentation.ts';
 
@@ -63,7 +75,7 @@ import { getPresentation, setPresentation, styleUsageBlock, type ColorMode, type
  * (mirroring `@adrkit/mcp`'s `SERVER_INFO`) so the bundled `dist/index.js` never has
  * to locate `package.json` at runtime. `version.test.ts` asserts the two agree.
  */
-export const CLI_VERSION = '0.13.0';
+export const CLI_VERSION = '0.20.1';
 
 function topLevelUsage(style?: StreamStyle): string {
   return renderTopLevelUsage(CLI_VERSION, style);
@@ -241,23 +253,36 @@ naming a record the corpus does not have is reported as a dangling-marker warnin
 marker naming a superseded, rejected, or deprecated record is reported as a stale-marker
 warning; a resolvable supersession chain names its terminal live successor.
 
+With --as-of, the same decisions are reported as they stood on a past date. A record's
+window opens on its own "date" and closes on its successor's, so a record superseded
+today was governing then. Which decisions reach <path> is still read from today's corpus
+and today's working tree; only their standing is re-dated.
+
 Arguments:
   <path>          Repo-relative path to explain
 
 Options:
   --dir <path>    ADR corpus directory (default: docs/adr)
+  --as-of <when>  Report standing as of a past date instead of today. Accepts
+                  YYYY-MM-DD, an ISO datetime with an explicit timezone, or a git
+                  ref resolved to its commit's committer date in the current
+                  directory. Dates are tried first, so a tag named like a date is
+                  read as a date.
   --json          Emit { path, governedBy, governing, activeProposals, history,
-                  markers, findings }. Pattern matches carry "firedMatchers";
-                  file declarations carry "declaredBy".
+                  markers, findings }, plus "asOf" when --as-of is given. Pattern
+                  matches carry "firedMatchers"; file declarations carry "declaredBy".
 ${renderGlobalColorUsageLine()}
   -h, --help      Show this help and exit
 
 Examples:
   adr explain src/auth/session.ts
   adr explain --json src/auth/session.ts
+  adr explain src/auth/session.ts --as-of 2026-03-01
+  adr explain src/auth/session.ts --as-of a1b2c3d
 
 Exit codes: 0 = explained; 1 = corpus has error findings;
-2 = usage error (invalid invocation or unreachable corpus directory).
+2 = usage error (invalid invocation, unreachable corpus directory, or an --as-of
+value that is neither a date nor a resolvable git ref).
 `,
   graph: `Usage: adr graph [options]
 
@@ -283,6 +308,10 @@ Exit codes: 0 = rendered without corpus errors; 1 = rendered with corpus errors;
 2 = usage error (invalid invocation or unreachable corpus directory).
 `,
   queue: QUEUE_USAGE,
+  approve: APPROVE_USAGE,
+  object: OBJECT_USAGE,
+  resolve: RESOLVE_USAGE,
+  accept: ACCEPT_USAGE,
   evaluate: `Usage: adr evaluate <proposal-path> --snapshot <bundle.json> --date YYYY-MM-DD [options]
 
 Run the deterministic evaluator over one proposal against an offline snapshot bundle.
@@ -488,7 +517,7 @@ async function runLint(args: string[]): Promise<number> {
   const counts = countFindings(findings);
 
   if (parsed.values.json) {
-    writeStdout(`${JSON.stringify({ checked: result.checked, findings }, null, 2)}\n`);
+    writeStdout(formatLintReportJson(buildLintReport(result, findings)));
   } else {
     const humanFindings = renderHumanLint(findings, getPresentation().stderr);
     if (humanFindings) writeStderr(humanFindings);
@@ -620,7 +649,7 @@ async function runNew(args: string[]): Promise<number> {
       dir: String(parsed.values.dir),
     });
     if (parsed.values.json) {
-      writeStdout(`${JSON.stringify({ id: result.id, path: result.path }, null, 2)}\n`);
+      writeStdout(formatNewAdrReportJson(buildNewAdrReport(result)));
     } else {
       writeStdout(`${getPresentation().stdout.path(result.path)}\n`);
     }
@@ -739,6 +768,7 @@ async function runExplain(args: string[]): Promise<number> {
     parsed = parseCommandArgs(args, {
       json: { type: 'boolean', default: false },
       dir: { type: 'string', default: 'docs/adr' },
+      'as-of': { type: 'string' },
     }, EXPLAIN_OPTIONS);
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error), 'explain');
@@ -747,6 +777,19 @@ async function runExplain(args: string[]): Promise<number> {
   if (parsed.positionals.length !== 1) return usageError('adr explain requires exactly one path.', 'explain');
   const path = parsed.positionals[0];
   if (!path) return usageError('adr explain requires exactly one path.', 'explain');
+
+  // Resolved before the corpus is loaded: an unusable `--as-of` is a usage error, and a
+  // usage error should not be reported behind a corpus that may itself fail to load.
+  const requestedAsOf = parsed.values['as-of'];
+  let asOf: ResolvedAsOf | undefined;
+  if (requestedAsOf !== undefined) {
+    const cwd = process.cwd();
+    const resolution = await resolveExplainAsOf(String(requestedAsOf), cwd);
+    if (!resolution.ok) {
+      return usageError(asOfFailureMessage(String(requestedAsOf), resolution.failure, cwd), 'explain');
+    }
+    asOf = resolution.value;
+  }
 
   const dir = String(parsed.values.dir);
   let corpus: Awaited<ReturnType<typeof lintCorpus>>;
@@ -765,21 +808,9 @@ async function runExplain(args: string[]): Promise<number> {
   const corpusFindings = sortFindings(corpus.findings);
   if (exitCodeForFindings(corpusFindings) !== 0) {
     if (parsed.values.json) {
-      writeStdout(
-        `${JSON.stringify(
-          {
-            path,
-            governedBy: [],
-            governing: [],
-            activeProposals: [],
-            history: [],
-            markers: markerScanJson(scan),
-            findings: corpusFindings,
-          },
-          null,
-          2,
-        )}\n`,
-      );
+      // No `governedBy` and no `asOfView`: the report answers with empty groups, and still
+      // reports the `--as-of` resolution and the marker scan, which do not depend on the corpus.
+      writeStdout(formatExplainReportJson(buildExplainReport({ path, scan, ...(asOf ? { asOf } : {}), findings: corpusFindings })));
     } else {
       const humanFindings = renderHumanLint(corpusFindings, getPresentation().stderr);
       if (humanFindings) writeStderr(humanFindings);
@@ -789,23 +820,38 @@ async function runExplain(args: string[]): Promise<number> {
   }
 
   const resolution = resolveAffects({ records: corpus.records, changedFiles: [path] });
-  const markerResolution = resolveSourceMarkers({ records: corpus.records, markers: scan.markers });
+  const markerResolution = resolveSourceMarkers({
+    records: corpus.records,
+    markers: scan.markers,
+    ...(asOf ? { asOf: asOf.date } : {}),
+  });
   const governedBy = mergeSourceDeclarations(
     toGoverningDecisions(corpus.records, resolution.matches),
     corpus.records,
     markerResolution.matches,
   );
   const buckets = bucketDecisions(governedBy);
-  const findings = sortFindings([...resolution.findings, ...markerResolution.findings]);
+  const asOfView = asOf
+    ? resolveDecisionsAsOf({ records: corpus.records, decisions: governedBy, asOf: asOf.date })
+    : undefined;
+  const findings = sortFindings([
+    ...resolution.findings,
+    ...markerResolution.findings,
+    ...(asOfView?.findings ?? []),
+  ]);
 
   if (parsed.values.json) {
     writeStdout(
-      `${JSON.stringify({ path, governedBy, ...buckets, markers: markerScanJson(scan), findings }, null, 2)}\n`,
+      formatExplainReportJson(
+        buildExplainReport({ path, scan, governedBy, ...(asOf && asOfView ? { asOf, asOfView } : {}), findings }),
+      ),
     );
     return 0;
   }
 
-  if (governedBy.length === 0) {
+  if (asOf && asOfView) {
+    writeStdout(renderAsOfView(path, asOf, asOfView, getPresentation().stdout));
+  } else if (governedBy.length === 0) {
     writeStdout(`${getPresentation().stdout.note('No decision governs')} ${getPresentation().stdout.path(path)}.\n`);
   } else {
     if (buckets.governing.length === 0) {
@@ -854,37 +900,90 @@ function renderDecisionGroup(
 }
 
 /**
- * The `markers` block of `adr explain --json`: what was scanned, and what was found.
+ * The human as-of view.
  *
- * `truncated` says bytes were left unscanned, but not how many — and the window constant
- * does not answer that either, because the scan stops at the last complete line inside it.
- * `scannedBytes` / `fileBytes` report the measurement, so a consumer can size the
- * unscanned remainder and set its own policy instead of inheriting one (#108). Both are
- * omitted for a state that never opened the file, rather than reported as `0`.
+ * Each record keeps its **present** status in brackets and gains the window underneath.
+ * Rendering a superseded record as `[accepted]` because it happened to be in force on the
+ * asked-for date would be a lie about the record, and dropping the window would leave the
+ * reader unable to see why a `[superseded]` record is listed as governing. Both facts are
+ * true at once, so both are printed.
  */
-function markerScanJson(scan: SourceMarkerScan): {
-  state: SourceMarkerScan['state'];
-  windowBytes: number;
-  scannedBytes?: number;
-  fileBytes?: number;
-  truncated: boolean;
-  declarationLimit: number;
-  totalDeclarations: number;
-  omittedDeclarations: number;
-  declared: Array<{ ref: string; line: number }>;
-} {
-  const omittedDeclarations = scan.omittedMarkers ?? 0;
-  return {
-    state: scan.state,
-    windowBytes: MARKER_HEADER_WINDOW_BYTES,
-    ...(scan.scannedBytes === undefined ? {} : { scannedBytes: scan.scannedBytes }),
-    ...(scan.fileBytes === undefined ? {} : { fileBytes: scan.fileBytes }),
-    truncated: scan.truncated,
-    declarationLimit: MARKER_DECLARATION_FILE_CAP,
-    totalDeclarations: scan.markers.length + omittedDeclarations,
-    omittedDeclarations,
-    declared: scan.markers.map((marker) => ({ ref: marker.ref, line: marker.line })),
-  };
+function renderAsOfView(
+  path: string,
+  resolved: ResolvedAsOf,
+  view: DecisionsAsOf,
+  style = getPresentation().stdout,
+): string {
+  const provenance =
+    resolved.resolvedFrom === 'ref' && resolved.commit
+      ? ` ${style.note(`(${resolved.requested} → ${resolved.commit.slice(0, 12)}, committed ${resolved.committedAt ?? '?'})`)}`
+      : '';
+  let output = `${style.heading(`As of ${view.date}`)}${provenance}\n`;
+  // The one line that keeps the as-of view from reading as a claim about the file's past
+  // *contents*. Every evidence line below — `via path:`, `declared by …` — was read from
+  // today's corpus and today's working tree; only standing is re-dated. That is the
+  // failure mode ADR-0039 lists under "how we would know this was wrong", and the same
+  // reason `renderMarkerScanNote` exists: the alternative is a reader silently inferring
+  // the wrong thing from output that looks complete.
+  output += `${style.note('Note: matchers and @adr markers are read from today\u2019s corpus and working tree; only standing is re-dated.')}\n`;
+
+  const reached =
+    view.governing.length +
+    view.activeProposals.length +
+    view.history.length +
+    view.notYetRecorded.length +
+    view.undetermined.length;
+  if (reached === 0) {
+    return `${output}${style.note('No decision governed')} ${style.path(path)} ${style.note(`as of ${view.date}`)}.\n`;
+  }
+
+  if (view.governing.length === 0) {
+    output += `${style.note('No decision governed')} ${style.path(path)} ${style.note(`as of ${view.date}`)}.\n`;
+  } else {
+    output += renderAsOfGroup(`Decisions governing ${path} as of ${view.date}:`, view.governing, style);
+  }
+  output += renderAsOfGroup(`Active proposals as of ${view.date} (not binding):`, view.activeProposals, style);
+  output += renderAsOfGroup(`Historical records as of ${view.date} (not binding):`, view.history, style);
+  output += renderAsOfGroup(`Not yet recorded as of ${view.date}:`, view.notYetRecorded, style);
+  output += renderAsOfGroup(`Standing on ${view.date} not determinable:`, view.undetermined, style);
+  return output;
+}
+
+/** One as-of group: the present-tense decision line, plus the window that placed it. */
+function renderAsOfGroup(heading: string, decisions: readonly DecisionAsOf[], style: StreamStyle): string {
+  if (decisions.length === 0) return '';
+  let output = `${style.heading(heading)}\n`;
+  for (const decision of decisions) {
+    const successor = decision.supersededBy ? ` (superseded by ${decision.supersededBy})` : '';
+    output += `  ${style.label(decision.recordId)}  [${style.status(decision.status)}] ${decision.title}${successor}\n`;
+    output += `    ${style.note(renderWindow(decision))}\n`;
+    for (const matcher of decision.firedMatchers) {
+      output += `    ${style.note('via')} ${matcher.type}: ${style.path(matcher.pattern)}\n`;
+    }
+    for (const declaration of decision.declaredBy ?? []) {
+      output += `    ${style.note('declared by')} ${style.path(declaration.path)}:${declaration.line} (@adr ${style.label(declaration.ref)})\n`;
+    }
+  }
+  return output;
+}
+
+function renderWindow(decision: DecisionAsOf): string {
+  if (decision.standing === 'notYetRecorded') return `recorded ${decision.window.opensOn}`;
+  if (decision.standing === 'undetermined') {
+    return `recorded ${decision.window.opensOn}; no date it stopped governing is recorded`;
+  }
+  if (decision.status === 'rejected') return `recorded ${decision.window.opensOn}; rejected, so never in force`;
+  if (decision.standing === 'activeProposals') return `recorded ${decision.window.opensOn}; never ratified`;
+  if (decision.window.closesOn === null) return `in force ${decision.window.opensOn} → open`;
+  const closedBy = decision.window.closedBy ? ` (closed by ${decision.window.closedBy})` : '';
+  // An inverted window is one `standingAsOf` refuses to call governing on any date, so it
+  // must not be rendered as an interval. Printing `in force 2026-06-01 → 2026-01-15` would
+  // report a governing period the kernel rejected, and read as a backwards fact rather than
+  // as the corpus contradicting itself.
+  if (isInvertedWindow(decision.window)) {
+    return `no in-force interval: recorded ${decision.window.opensOn}, but its successor${closedBy ? ` ${decision.window.closedBy}` : ''} is dated ${decision.window.closesOn}`;
+  }
+  return `in force ${decision.window.opensOn} → ${decision.window.closesOn}${closedBy}`;
 }
 
 /**
@@ -1140,6 +1239,10 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     if (command === 'check') return await runCheck(args);
     if (command === 'evaluate') return await runEvaluate(args);
     if (command === 'queue') return await runQueue(args);
+    if (command === 'approve') return await runApprove(args);
+    if (command === 'object') return await runObject(args);
+    if (command === 'resolve') return await runResolve(args);
+    if (command === 'accept') return await runAccept(args);
     if (command === 'completion') return await runCompletion(args);
     return usageError(unknownCommandMessage(command));
   } catch (error) {

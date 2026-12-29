@@ -9,6 +9,977 @@ Until `1.0.0`, minor releases may include breaking changes
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-11-27
+
+A security patch release. On npm, `@adrkit/core`, `@adrkit/evaluator`,
+`@adrkit/cli`, and `@adrkit/mcp` move to 0.20.1 so that the raised `zod` floor
+below reaches published installs; 0.20.0 still allows a `zod` release affected
+by [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
+There are no CLI, JSON, exit-code, or export changes.
+
+### Fixed
+
+- **The agent plugin syncs into Claude without warnings (`adrkit` 0.11.1).**
+  Claude's plugin sync reported two problems with the plugin: it stripped the
+  unrecognized `$schema` key from `plugin.json`, and it rejected the
+  marketplace entry's description, which was 550 characters against a limit of
+  500. The key is gone, which also clears APM's `Unrecognized plugin manifest
+  $schema` warning, and the description now names both Copilot canvases in 434
+  characters. A test holds each description to 500 characters and keeps
+  `$schema` out of both manifests. The plugin ships on merge to `main` and is
+  versioned independently of this repository.
+
+### Security
+
+- **`@adrkit/core` and `@adrkit/mcp` now require `zod` `^4.6.6`**, up from
+  `^4.6.5`, so an install can no longer resolve a zod release affected by
+  [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+  (validating oversized constrained collections can exhaust memory). This
+  repository's lockfile already moved to 4.6.7 in #329; this raises the floor
+  that published installs see. The documentation site's lockfile moves to zod
+  4.6.7 as well.
+
+## [0.20.0] - 2026-10-10
+
+This release adds a read-only REST server to the OCI image:
+`adrkit-container server` (the image's `server` selector) serves the records,
+graph, review queue, issues, and path governance of one or more corpora, and the
+decision portal, over `GET` and `HEAD` only
+([ADR-0055](docs/adr/0055-serve-a-read-only-rest-api-over-the-sdk-in-the-oci-image-and-reach-mcp-clients-t.md)).
+It authenticates no one: run it on localhost or behind a gateway that
+authenticates every request. adrkit.dev now serves this repository's own
+decision portal at [`/decisions/`](https://adrkit.dev/decisions/), and the
+decision-portal Action, `mbeacom/adrkit/packages/ci/portal@v0.20.0`, accepts an
+ISO datetime with an explicit timezone as `as-of`. The portal page ships its own
+tab icon and, when the REST server hosts it, names the server's
+`governing?path=` route. On
+npm, `@adrkit/core`, `@adrkit/evaluator`, `@adrkit/cli`, and `@adrkit/mcp` move
+to 0.20.0.
+
+**One CLI JSON contract change is not additive, and it can change an exit code.** `adr lint` now
+reports a log-qualified `relatesTo` or `conflictsWith` (such as
+`payments:0012`) as `federated-ref-unresolved` at `info` instead of
+`dangling-relatesTo` (`error`) or `dangling-conflictsWith` (`warn`), so a corpus
+whose only error was a qualified `relatesTo` moves from exit `1` to `0` under
+`adr lint` and `adr explain`. That is
+[ADR-0059](docs/adr/0059-aggregate-decision-corpora-across-an-organization-s-repositories-as-a-pinned-rea.md)
+clause 5, which amends
+[ADR-0031](docs/adr/0031-publish-a-narrow-consumer-sdk-as-the-contract-and-document-the-cli-json-as-its-s.md)
+clause 5's additive-only CLI JSON contract for exactly this case; a
+log-qualified `supersedes` or `supersededBy` stays an error, and `adr evaluate`
+now fails a qualified `supersedes` too. Separately, a `repo`-qualified `affects` matcher that cannot
+apply in a single-repository corpus is reported as an `info` finding,
+`affects-repo-not-applicable`, instead of being skipped silently
+([#300](https://github.com/mbeacom/adrkit/issues/300)); it changes no exit code.
+
+`@adrkit/core` gains public exports: `todayUtcDate()`, the `--as-of` default
+the CLI, the queue Action, and the SDK now share; the `adr explain`, `adr lint`,
+and `adr new` JSON builders and formatters, whose output is byte-identical to
+the CLI's before; and the repository-qualifier validator. Its unused `log` input on `resolveAffects` and `checkChanges` is
+replaced by `member: { log, repo }`. `@adrkit/sdk` closes the publication
+gates this release could close (ADR-0031 action items 4, 5, 6, and 8; ADR-0053
+action items 3, 5, and 8), and it is still not published: there is no npm
+package, and ADR-0053 action item 9 and a publication record come first.
+Dependency bumps that touch only the documentation site (#313) and
+maintainer-only publishing notes (#306) are not listed.
+
+### Added
+
+- **A read-only REST server in the OCI image, `adrkit-container server`.**
+  This server authenticates no one: run it on localhost or behind a gateway
+  that authenticates every request. It serves `GET` and `HEAD` only, under
+  `/api/v1/corpora/{corpus}`: `records`, `records/{id}`, `graph?kinds=`,
+  `queue?asOf=`, `issues`, and `governing?path=`, plus `/api/v1/corpora`,
+  `/openapi.json`, `/healthz`, and the decision portal at `/`
+  ([ADR-0055](docs/adr/0055-serve-a-read-only-rest-api-over-the-sdk-in-the-oci-image-and-reach-mcp-clients-t.md)).
+  Every answer is `{ corpus, commit, data }`, with the commit read from the
+  `.adrkit-corpus.json` file the populator writes next to the records; a corpus
+  without one is not served. Configure it with `ADRKIT_SERVER_CORPORA`
+  (`key[=dir],...` or a JSON object), `ADRKIT_SERVER_ROOT`,
+  `ADRKIT_SERVER_HOST` (default `127.0.0.1`), and `ADRKIT_SERVER_PORT`
+  (default `8080`); see [Container usage](README.md#the-read-only-rest-server).
+  It runs no `git`, spawns no process, and opens no outbound connection.
+  `governing` matches `affects` only: it never reads the file at the path, so
+  it has no `@adr` marker evidence.
+- **The server-hosted decision portal points at the server's own
+  `governing?path=` route** ([#315](https://github.com/mbeacom/adrkit/issues/315),
+  ADR-0055 clause 9). The governance-by-path view still says this host has no
+  path table, and now names the route, relative to the page, with an example
+  such as `../../api/v1/corpora/demo/governing?path=src/index.ts`. The page
+  shows it as text and never requests it, so the renderer, its CSP, and the
+  GitHub Pages host are unchanged. `portal-data.json` grows one additive
+  top-level field, `pathLookup` (`{ route }` or `null`); `version` stays `"1"`,
+  and a Pages bundle carries `"pathLookup": null`.
+- adrkit.dev serves this repository's own decision portal at
+  [`/decisions/`](https://adrkit.dev/decisions/), built on every site deploy by
+  the nested portal Action from the same checkout, and linked from the
+  decision-records index and the CI guide. A new check fails the site build
+  when the bundle is missing a page file, `portal-data.json` is not version
+  `"1"`, its record count differs from `adr lint`'s, or an asset reference
+  would break under a subpath
+  ([ADR-0054](docs/adr/0054-publish-a-static-decision-portal-for-github-pages-built-outside-the-cli-from-the.md)
+  action item 8, #294).
+- **`@adrkit/core` exports `todayUtcDate()`, the `--as-of` default.** When
+  `--as-of` is absent, `adr queue`, the queue Action, and `adr new` now take
+  today's UTC date from this one function instead of three inline copies. So
+  does the unpublished `@adrkit/sdk`, and the decision-portal Action now takes
+  its default from the SDK rather than computing a fifth copy.
+- **The decision-portal Action's `as-of` accepts an ISO datetime with an
+  explicit timezone**, as `adr queue --as-of` does, and resolves it to the UTC
+  calendar date. A timezone-less datetime is still refused. Underneath, the
+  unpublished `@adrkit/sdk`'s `queue({ asOf })` takes the same grammar and
+  echoes the resolved date. A library consumer can now default the
+  queue exactly as CI does, instead of risking a local-date default that
+  disagrees near midnight
+  ([ADR-0031](docs/adr/0031-publish-a-narrow-consumer-sdk-as-the-contract-and-document-the-cli-json-as-its-s.md)
+  action item 8). No output changes.
+- **`@adrkit/core` owns the `adr explain`, `adr lint`, and `adr new` JSON
+  shapes.** `buildExplainReport`/`formatExplainReportJson`,
+  `buildLintReport`/`formatLintReportJson`, and
+  `buildNewAdrReport`/`formatNewAdrReportJson` join `formatQueueReportJson` and
+  `renderJsonGraph`, and the CLI prints their output (ADR-0031 action item 4).
+  The bytes are unchanged, which goldens captured before the change pin.
+- **A conformance fixture for the CLI JSON contract.** A fixed corpus with
+  golden `adr queue --format json` and `adr check --json` output, at
+  `packages/core/test/conformance/golden/`. The CLI and `@adrkit/sdk` are
+  tested against it, and a downstream repository can run its `manifest.json`
+  against the `adr` it pins
+  ([ADR-0030](docs/adr/0030-keep-extension-surfaces-that-carry-a-dependency-tree-outside-this-repository.md)
+  clause 5).
+- **`docs/RELEASING.md` documents the two consumer contracts**: the
+  `@adrkit/sdk` surface (still unpublished) and the CLI JSON, each with the
+  additive-only obligation stated (ADR-0031 action item 5).
+
+### Changed
+
+- **Behavior change: `adr lint` no longer fails on a log-qualified `relatesTo`
+  or `conflictsWith`.** A reference such as `relatesTo: ["payments:0012"]` names
+  a record in another decision log. The schema has always accepted it, but the
+  corpus gate reported it as `dangling-relatesTo` (`error`, exit `1`) or
+  `dangling-conflictsWith` (`warn`), while the evaluator, the marker resolver,
+  and the MCP server already treated it as inert. `adr lint` and `adr lint
+  --json` now report it as `federated-ref-unresolved` at `info`, so the
+  surfaces agree ([#299](https://github.com/mbeacom/adrkit/issues/299)). This is
+  the one non-additive change
+  [ADR-0059](docs/adr/0059-aggregate-decision-corpora-across-an-organization-s-repositories-as-a-pinned-rea.md)
+  clause 5 makes, and it amends
+  [ADR-0031](docs/adr/0031-publish-a-narrow-consumer-sdk-as-the-contract-and-document-the-cli-json-as-its-s.md)
+  clause 5's additive-only CLI JSON contract for exactly this case: the finding
+  is renamed and its severity lowered. Only the `relatesTo` case lowers an exit
+  code, from `1` to `0`; a dangling `conflictsWith` was already a warning.
+  Measured on a one-record fixture, that moves `adr lint` and `adr explain`
+  from exit `1` to `0`; `adr check` and `adr queue` already exited `0` there.
+  Everything that reads lint findings, the Actions included, sees the new code.
+  A qualified reference never resolves
+  against a local record with the same bare id. An unqualified dangling
+  reference is unchanged, and a log-qualified `supersedes` or `supersededBy`
+  stays a `dangling-*` error, now with a message saying cross-repository
+  supersession is not supported (ADR-0059 clause 4). `adr evaluate` now agrees:
+  a log-qualified `supersedes` fails `no-orphan-refs` as
+  `no-orphan-refs.dangling-supersedes` even when a snapshot of that log is
+  supplied (before, it was inert without a snapshot and passed when the snapshot
+  listed the id), and a log-qualified `supersededBy` names clause 4 in its
+  existing failure.
+- **The adrkit.dev site builds on Starlight 0.42.** Every 0.42 bump had failed
+  `astro build` with `Cannot find native binding`: under the site's isolated
+  linker (ADR-0010) Vite could not resolve Starlight's `satteri` from the site
+  root, so it inlined the napi loader into the prerender bundle, where the
+  platform binding could not be found. The site now lists `satteri` as a direct
+  dependency so Vite keeps it external, with no hoisting and no linker change,
+  and Dependabot updates it together with Starlight
+  ([#224](https://github.com/mbeacom/adrkit/issues/224)). The site also picks up
+  Starlight 0.42's reworked mobile menu, which is meant to open without
+  JavaScript.
+
+### Fixed
+
+- **A `repo`-qualified `affects` matcher no longer vanishes silently
+  ([#300](https://github.com/mbeacom/adrkit/issues/300)).** A matcher such as
+  `{ type: path, pattern: "src/**", repo: "payments" }` names another
+  repository, so in a single-repository corpus it still never matches. Until
+  now it was also skipped with no finding, so `adr check src/a.ts` returned
+  nothing and said nothing. `adr check` and `adr explain` now report each
+  skipped matcher as an `info` finding, `affects-repo-not-applicable`, and
+  `adr lint` reports one per record, so a corpus-wide run surfaces it without
+  a path. This repository's ADR-0056, whose `resource` matchers name
+  `mbeacom/adrkit-azure`, is the live example. The finding is `info`, as
+  [ADR-0059](docs/adr/0059-aggregate-decision-corpora-across-an-organization-s-repositories-as-a-pinned-rea.md)
+  clause 11 names it, and changes no exit code; `adr lint --json` and
+  `adr check --json` output grow additively. In `@adrkit/core`, the unused
+  `log` input on `resolveAffects` and `checkChanges`, which no caller set,
+  is replaced by an explicit `member: { log, repo }` identity, and
+  `matcherAppliesToMember` applies a qualified matcher when it equals either
+  name. No surface passes a member yet; that is ADR-0059's federation work.
+- **The decision portal ships its own tab icon**
+  ([#309](https://github.com/mbeacom/adrkit/issues/309)). Without one, every
+  load also requested `/favicon.ico` at the host root and logged a 404 on a
+  Pages project path, at adrkit.dev's `/decisions/`, or behind the REST
+  server. The bundle now writes `page/icon.svg` and `index.html` names it
+  relatively, so it works at any path; the CSP is unchanged (`img-src 'self'`
+  already covers it). The REST server serves it at
+  `/portal/{corpus}/page/icon.svg` as `image/svg+xml` (operation
+  `getPortalIcon`).
+
+## [0.19.0] - 2026-10-10
+
+This release ships the decision portal: a third, build-only nested Action,
+`mbeacom/adrkit/packages/ci/portal@v0.19.0`, that builds a static, read-only
+view of your decisions for GitHub Pages
+([ADR-0054](docs/adr/0054-publish-a-static-decision-portal-for-github-pages-built-outside-the-cli-from-the.md)).
+Pin it by immutable tag; it has no root alias and is never advertised at `@v0`.
+On npm, `@adrkit/core`, `@adrkit/evaluator`, and `@adrkit/cli` move to 0.19.0
+for lockstep with no source change, and `@adrkit/mcp` picks up
+`@modelcontextprotocol/server` 2.3.1. No existing CLI, MCP, or Action behavior
+changes. It also carries the agent plugin's work since 0.18.0 (`adrkit` 0.9.0
+through 0.11.0), which already shipped on merge to `main` and is listed here for
+the record; the plugin and `@adrkit/spec-kit` are versioned independently and do
+not move with this release (`spec-kit-v0.1.5` has its own section below).
+Dependency bumps that touch only this repository's workflows (#288, #278) or the
+documentation site (#286) are not listed.
+
+### Added
+
+- **A nested, build-only decision-portal Action, `packages/ci/portal`.** It
+  runs the portal generator over the corpus and writes the bundle into `out`
+  (default `_site`), and nothing else: it holds no token, makes no GitHub API
+  call, and needs only `contents: read`. Your workflow uploads the directory
+  with `actions/upload-pages-artifact` and deploys it with
+  `actions/deploy-pages` in a separate job; the full SHA-pinned workflow is in
+  [Use in CI](https://adrkit.dev/ci/#publish-a-decision-portal-to-github-pages).
+  - **A private repository fails closed.** The bundle carries every record body
+    and the governed file paths, so the Action builds only when the event
+    payload says the repository is public, or when `publish-private` is exactly
+    `'true'`. Private, internal, and a payload that does not say are each
+    refused with a fixed message before the generator runs, so nothing is
+    written. `publish-private` is read untrimmed: the default trimming turned
+    `' true '` into the exact opt-in (found in security review).
+  - **Exit codes follow the generator.** `0` succeeds; `1` succeeds with a
+    warning and the complete bundle, with the corpus errors shown on every
+    page; `2` fails with the generator's own fixed message and writes nothing.
+    A thrown error fails with a fixed message, never its text. The
+    `exit-code` output is set whenever the generator ran.
+  - **The image still builds.** The Containerfile's build stage now copies
+    `packages/portal/package.json`, which Bun's frozen install needs once
+    `@adrkit/ci` depends on `@adrkit/portal`, and a contract test checks that
+    every copied manifest's workspace dependencies are copied too.
+  - **Recovery keeps older releases recoverable.** `action-tag-recovery.yml`
+    and `docs/RELEASING.md` require `dist/portal-action.js` only when
+    `packages/ci/portal/action.yml` exists at the target, so `v0` can still be
+    moved back to a pre-portal release such as v0.18.0.
+
+  Rung 1 of ADR-0014: unit, contract, and mutation tests, and a Node 22 run of
+  the committed bundle against a git fixture. The `dist/index.js` and
+  `dist/queue-action.js` bundles are unchanged.
+- **The portal generator and page, `@adrkit/portal` (private).** It ships to
+  users only inside the Action above and is not published to npm. It is built
+  on `@adrkit/sdk` alone.
+  - `portal-data.json` v1 comes from a pure builder (no clock, file, or
+    environment; identical inputs give identical bytes).
+  - The page has five read-only views on hash routes: the records, one record,
+    the graph, the review queue, and governance by path. Governance by path is
+    shown as available (possibly capped), unavailable when the corpus has
+    errors, or absent without a git work tree; the page never says
+    "ungoverned".
+  - The page carries a `default-src 'none'` CSP and builds its DOM with
+    `textContent` only. Record bodies go through an in-house Markdown renderer
+    that renders raw HTML, and any link that is not http(s), a fragment, or
+    another record, as text, with table and link-bracket work bounded.
+  - The queue shows raw review facts and no readiness verdict, and the
+    portal's strings name no review or ratifying command.
+  - The graph layout, pan and zoom, and theme are byte-identical copies of the
+    agent plugin's modules, kept in step by `bun run emit:portal-vendor` and a
+    no-diff step in `clean-clone-builds`.
+  - The corpus directory is confined with `realpath`, and the bundle is staged
+    and swapped into place, so a failed write leaves nothing half-written.
+- **`@adrkit/sdk` is implemented, and still unpublished.** `openDecisions` and
+  `DecisionSet` now work, as a read-only mapping layer over `@adrkit/core`'s
+  kernels with the SDK's own frozen types: `records` and `issues`, `queue`
+  (with the queue's review counts and no readiness field), `graph` (supersession
+  by default; `relatesTo` and `conflictsWith` on request), `governing` (the
+  chain `adr explain` runs), and each record's raw Markdown `body`. There is no
+  npm package: it stays at `0.0.0` with no exports map and no release wiring,
+  and the portal is its only consumer. Publication waits on the gates in
+  [ADR-0053](docs/adr/0053-implement-adrkit-sdk-over-core-s-kernels-and-accept-an-in-repo-consumer-as-its-r.md).
+- **The agent plugin adds a read-only `decision-board` canvas for the GitHub
+  Copilot app (`adrkit` 0.9.0).** Where `decision-review` is scoped to one
+  change, the board maps the whole corpus: how the records relate, from
+  `adr graph --format json`, and what is waiting for review, from
+  `adr queue --format json`. Supersession chains read left to right; status is
+  shown by color and label, and a relationship kind by line style and a legend.
+  Focusing on a record or filtering by kind re-runs `adr graph --focus` and
+  `--kind`, so the board and the CLI cannot disagree. A queue row shows its raw
+  review facts (approvals against quorum, objections, SLA state, deadline,
+  routing, findings) and never a readiness verdict. The board writes nothing,
+  starts no workflow, and spends no AI credits; its actions are `get_state`,
+  `refresh`, and `focus`.
+  - At most 300 records (past that, counts by status), 1000 relationships,
+    200 queue rows, and 512 KiB per snapshot; 30 s per CLI call; failures are
+    fixed notes.
+  - Each open board keeps its own focus; the queue is shared.
+  - The HTTP hardening both canvases use now lives in one shared module.
+
+  Proposed in [ADR-0050](docs/adr/0050-ship-a-read-only-decision-board-canvas-that-maps-the-corpus-from-adr-graph-and-a.md) (proposed); rung 1 of ADR-0014 with a
+  headless Copilot CLI 1.0.93 SDK-host smoke against this repository (51
+  records, 250 relationships) and a fixture, with no model calls. Unmeasured in
+  the Copilot app.
+- **The decision board can record review (`adrkit` 0.10.0).** Each open
+  proposal gets approve, object, and resolve controls that run `adr approve`,
+  `adr object`, and `adr resolve`, so they **need `@adrkit/cli` 0.18.0 or
+  later**. An older CLI gets a fixed upgrade message.
+  - **Every write needs your yes in the host's confirmation dialog**
+    (`session.ui.confirm`), which the model cannot answer. A host without that
+    dialog leaves the controls off, and any answer but yes writes nothing. In
+    autopilot the board refuses without asking. The model is given the board's
+    URL and token, so it can reach the page's routes. The page's two clicks, its
+    single-use nonce, and the same-origin checks on those routes are therefore
+    defence in depth only.
+  - The dialog's first line names the record and the action. A write that
+    arrives while another is pending is told which record it is for. Each
+    board asks at most once per 10 seconds and five times per 10 minutes,
+    across all its panels.
+    The dialog guards the board's write path only; the pull request diff
+    remains the check on review state.
+  - The identity is `ADRKIT_REVIEWER`, read by the extension. Unset or invalid,
+    the controls are disabled with a note, and the page never supplies one.
+    Action results report whether the controls are on, not as whom.
+  - The CLI runs with argv only. Results are fixed messages (stderr is never
+    shown), and the board re-reads the queue afterwards. It still shows no
+    readiness verdict.
+  - One module, `board-review-write.mjs`, is the only one the plugin's verb
+    guard exempts, and a test pins that.
+
+  Proposed in [ADR-0052](docs/adr/0052-record-review-from-the-decision-board-only-after-the-host-s-own-confirmation.md) (proposed; amends ADR-0050). It is at rung 1 of
+  ADR-0014, with an end-to-end test against the built CLI and headless SDK-host
+  measurements with no model calls. The maintainer ran it in the Copilot app
+  (runtime 1.0.94-3): the dialog appeared for an approval, a decline wrote
+  nothing, an accept wrote it, and a quick second click was rate-limited.
+  Object, Resolve, and the app's autonomous modes are not yet measured there.
+- **Docs show adrkit working (docs only).** The README and the site now carry
+  screenshots and a terminal recording from
+  [adrkit-demo](https://github.com/mbeacom/adrkit-demo), a payments-ledger
+  repository with open pull requests:
+  - an `adr check` recording;
+  - the governing-decisions comment;
+  - GitHub Copilot code review citing an ADR;
+  - both Copilot app canvases;
+  - an 80-second tour video, hosted as a GitHub attachment and never autoplayed.
+
+  The README's plugin section now also describes the canvases, which it
+  omitted. The images live once, in `site/public/demo/`, and are downscaled for
+  the web.
+
+### Changed
+
+- **`@adrkit/mcp` now runs on `@modelcontextprotocol/server` 2.3.1**, from
+  2.2.0, with the dev-only `@modelcontextprotocol/client` moved with it so that
+  one `@modelcontextprotocol/core@2.3.1` resolves in the tree. Both stay
+  exact-pinned. 2.3.0's breaking change, that a server object serves one
+  connection at a time, does not reach `adrkit-mcp`: it already builds a fresh
+  server per connection through `serveStdio(() => …)`, the form upstream lists
+  as unaffected. 2.3.0's other additions are opt-in and unused here. The
+  server's source is unchanged, and its tests, which drive both protocol eras
+  over real stdio, pass on the new version.
+- **The agent plugin's two Copilot app canvases get a visual pass (`adrkit`
+  0.11.0).** Function, routes, actions, the payload, and the
+  Content-Security-Policy are unchanged.
+  - Both pages share one stylesheet. Colours still come from the app's tokens
+    first; the built-in fallbacks now follow the system's light or dark
+    setting, where before every render outside the app was light. Text
+    colours meet 4.5:1 in both themes, checked by a test.
+  - Status is never colour alone: every badge has a symbol and its word.
+  - `decision-review` shows each governing decision as a card with its
+    status, verdict, and provenance (the `affects` pattern, or the marker's
+    file and line) in view; findings grouped by severity; notes collapsed; the
+    review cost in plain words under the button; and distinct loading, empty,
+    and error states.
+  - `decision-board` pans and zooms (drag, Ctrl or Cmd with the wheel, the
+    buttons, or `+`, `-`, `0`, and the arrows), dims everything but the
+    selected record's neighbors, and shows approvals as dots against the
+    quorum and objections as two labelled counts. The review controls label
+    their three steps, and with recording off one note above the list says
+    why. Objector names are not shown, because `adr queue` reports counts only.
+  - Rendered from a headless Copilot CLI 1.0.93 SDK host in Chrome at 900 and
+    420 px, light and dark, with no model calls; unmeasured in the Copilot app.
+
+### Fixed
+
+- **Release notes start at the previous tag of the same kind.** The Release
+  workflow's generated GitHub release notes diffed against the latest release
+  of any kind, so `spec-kit-v0.1.5`'s notes listed every pull request since
+  v0.18.0, and this release's would have started at `spec-kit-v0.1.5`.
+  `scripts/release-notes-start-tag.ts` now passes `--notes-start-tag` with the
+  previous `v*` tag for a lockstep release and the previous `<adapter>-v*` tag
+  for an adapter (#303).
+- **Docs: the Spec Kit install command, the command names, and the checkout pin
+  in workflow snippets.** Found while building a demo repository on Spec Kit
+  1.0.5.
+  - `specify extension add adrkit` does not install: the community catalog is
+    discovery-only, and every Spec Kit version measured (0.13.0 to 1.0.13)
+    now refuses it with exit 1. The extension README and the site now install from
+    the versioned release archive
+    (`--from https://github.com/mbeacom/adrkit/releases/download/spec-kit-v0.1.4/adrkit.zip`),
+    explain the `Untrusted Source` prompt, and show how to answer it
+    non-interactively. A test keeps that URL on `extension.yml`'s version.
+  - Both pages now say what to type per integration: Claude Code, and Copilot
+    from Spec Kit 0.16.5, register the commands as skills
+    (`/speckit-adrkit-check`, `/speckit-plan`); Copilot on 0.13.0 to 0.15.1
+    keeps the dotted names. The `after_plan` hook resolves under both, so the
+    extension itself is unchanged and needs no release.
+  - Workflow snippets in the README and the site used `actions/checkout@v4`,
+    which draws GitHub's Node.js 20 deprecation annotation. The tag-form
+    snippets now use `@v7`, and the OpenWiki snippet's SHA pins move to the
+    `v7.0.1` commit this repository's own workflows use.
+
+- **The agent plugin reviews uncommitted and untracked edits (`adrkit` 0.9.1).**
+  The `adr-review` workflow, the `decision-review` panel, the `adr_check` tool
+  with no paths, and the session-start hook took the change from
+  `git diff <base>...HEAD` alone whenever that range resolved, so edits not yet
+  committed never showed: on a copy of the dogfood repository with three
+  uncommitted edits, the panel reported 0 files and `ok` while `adr check` on
+  the same paths found 3 governing records, and the `@adr` markers in them
+  never reached the governing list. The default change is now the union of the
+  committed range, staged and unstaged edits against `HEAD`, and untracked
+  files that are not ignored. Thanks to the dogfood report that found it.
+- **A session directory git does not treat as a work tree is named as such.**
+  A `git rev-parse --is-inside-work-tree` probe runs first; outside a work tree
+  the panel, tools, and workflow say so with a fixed message (or name
+  `safe.directory` when git's ownership check refused the directory), instead
+  of "git could not list the changed files ... Is this a git repository?". When
+  `adr queue` exits 2 because the corpus directory is not there, the panel says
+  that instead of "exited 2". This follows a Windows report (git
+  2.55.0.vfs.0.10) whose cause is not reproduced here.
+- **The decision board's end-to-end test no longer races the queue (agent
+  plugin test only).** It read the first queue row while the queue, which
+  arrives in a second update, could still be `null`, and failed
+  `clean-clone-builds` intermittently. It now keeps polling.
+
+### Documentation
+
+- **Decisions for the SDK, the portal, and the hosted surfaces.**
+  [ADR-0053](docs/adr/0053-implement-adrkit-sdk-over-core-s-kernels-and-accept-an-in-repo-consumer-as-its-r.md)
+  (implement the SDK over core),
+  [ADR-0054](docs/adr/0054-publish-a-static-decision-portal-for-github-pages-built-outside-the-cli-from-the.md)
+  (the Pages portal), and
+  [ADR-0055](docs/adr/0055-serve-a-read-only-rest-api-over-the-sdk-in-the-oci-image-and-reach-mcp-clients-t.md)
+  (a read-only REST API in the image) are accepted, as are
+  [ADR-0057](docs/adr/0057-preview-the-decision-portal-locally-through-a-preview-selector-in-the-published.md)
+  (a local portal preview),
+  [ADR-0058](docs/adr/0058-project-the-decision-corpus-into-a-github-project-as-a-one-way-derived-view.md)
+  (a one-way GitHub Project view), and
+  [ADR-0059](docs/adr/0059-aggregate-decision-corpora-across-an-organization-s-repositories-as-a-pinned-rea.md)
+  (organization-level federation).
+  [ADR-0056](docs/adr/0056-ship-the-azure-deployment-surface-as-terraform-in-a-separate-repository-behind-a.md)
+  (Terraform for Azure in `mbeacom/adrkit-azure`) is proposed. Only ADR-0053
+  and ADR-0054 are implemented in this release; the others are rung 0.
+
+## [spec-kit-0.1.5] - 2026-10-09
+
+### Changed
+
+- **The Spec Kit pin is widened to `>=0.13.0,<1.2.0`.** Re-verified, not
+  bumped on inference. 0.1.4 refuses every 1.1.x with `Compatibility Error:
+  Extension requires spec-kit >=0.13.0,<1.1.0, but 1.1.3 is installed.`
+  (exit 1, from the release archive and from `--dev`). Upstream's extension API
+  reference is byte-identical from 0.16.5 through 1.1.2, and 1.1.3 adds only
+  the bundled `bug` extension's hook events. The 1.1 loader changes (generic
+  integration registration, exact catalog releases, transactional install
+  rollback, external agent adapters) remove nothing this extension uses. On
+  1.1.0 and 1.1.3, under both the Copilot and Claude integrations, the
+  extension installs with `--dev`, from its archive, and through `specify init
+  --extension`; it registers the same three `speckit-adrkit-*` skills; the
+  `after_plan` hook is recorded `optional: true`; the generated plan skill
+  still maps dots to hyphens; and `context.sh` and `check.sh` run from the
+  installed location against a small corpus with `@adrkit/cli` 0.18.0. 1.1.1
+  and 1.1.2 were sampled under Copilot with the same results. 1.1.0 is not on
+  PyPI and was installed from its git tag
+  ([ADR-0019](docs/adr/0019-ship-the-spec-kit-extension-treating-the-spike-no-go-as-a-measurement-artifact.md),
+  2026-10-09 addendum).
+
+  `<1.2.0` asserts "verified through the `1.1` line"; 1.2.0 is where the
+  extension fails loud and re-verification is owed.
+
+### Fixed
+
+- **The packaged README gives an install command that works.** The 0.1.4
+  archive and npm README still say `specify extension add adrkit`, which every
+  measured Spec Kit refuses because the community catalog is discovery-only.
+  0.1.5 ships the corrected README, which installs from the versioned release
+  archive and names the commands per integration.
+
+## [0.18.0] - 2026-10-09
+
+This release adds `adr approve`, `adr object`, and `adr resolve`, so review
+state can be recorded from the CLI instead of by hand-editing frontmatter, and
+the pure transitions behind them in `@adrkit/core`. It also carries the agent
+plugin's work since 0.17.0 (`adrkit` 0.4.0 through 0.8.1), which already
+shipped on merge to `main` and is listed here for the record; the plugin and
+`@adrkit/spec-kit` are versioned independently and do not move with this
+release.
+
+**Behavior changes.** Three existing behaviors change, which is why this is a
+minor release rather than a patch:
+
+- **`adr accept` and `adr queue` count approvals as distinct identities,
+  compared by an ASCII casefold.** A record whose `review.approvals` lists one
+  person under two spellings (`@bob` and `@Bob`) used to meet
+  `review.quorum: 2`; `adr accept` now refuses it with exit `1`, and
+  `adr queue`'s `approvalCount` (in `--format json` and the Markdown and
+  terminal views) can be lower than before for the same corpus. The queue
+  Action's bundle carries the same count, so `packages/ci/queue@v0` consumers
+  pick it up when `v0` moves to this release.
+- **`adr accept` refuses `--by` given more than once** with exit `2`. It used
+  to keep the last value silently.
+- **`adr accept` refuses a `--by` containing control or invisible
+  characters** with exit `2`, where the schema's email form would previously
+  have admitted one.
+
+`@adrkit/core` adds nine runtime exports: the review transitions
+(`approveAdrSource`, `objectAdrSource`, `resolveObjectionAdrSource`,
+`objectionSummaryProblem`, and `MAX_OBJECTION_SUMMARY_LENGTH`) and the identity
+helpers they share with `adr accept` and the queue (`identityKey`,
+`sameIdentity`, `distinctIdentityCount`, and `isWritableIdentity`). None is
+removed or renamed.
+
+### Added
+
+- **`adr approve`, `adr object`, and `adr resolve` record review state.**
+  `adr approve <id> --by <identity>` adds an approval, `adr object <id> --by
+  <identity> --summary <text>` raises an objection, and `adr resolve <id>
+  --objection <n> --by <identity>` resolves one. Only the objector may resolve
+  an objection. Each acts only on a `proposed` record, changes only the list it
+  owns, commits nothing, and treats a repeat as a no-op. `--by` is required and
+  never inferred. Exit codes match `adr accept`: `0` written or unchanged, `1`
+  refused with the file untouched, `2` usage error; all three take `--json`.
+  `adr queue`'s approval and objection counts follow the writes, so a record
+  can go from objection to `adr accept` without a hand edit. No agent surface
+  runs these commands. Proposed in
+  [ADR-0051](docs/adr/0051-record-review-state-with-adr-approve-adr-object-and-adr-resolve.md)
+  (proposed).
+- **`approveAdrSource`, `objectAdrSource`, and `resolveObjectionAdrSource` in
+  `@adrkit/core`**, the pure transitions behind them, with
+  `objectionSummaryProblem` and `MAX_OBJECTION_SUMMARY_LENGTH` (500). Like
+  `acceptAdrSource` they splice lines and refuse unless the re-parsed
+  frontmatter changed only the field they own; that re-check is now shared by
+  all four transitions.
+- **The agent plugin's extension tools scrub the review commands from results.**
+  `redactWritingCommands` now also redacts `adr approve`, `adr object`, and
+  `adr resolve` when repository text such as a record title carries one.
+
+- **The agent plugin adds advisory session hooks for GitHub Copilot (`adrkit`
+  0.8.0).** The extension now registers two hooks. `onSessionStart` adds a short summary of
+  the decisions governing the session's changed files, from one `git diff` and
+  one `adr check`, with no model call. `onPostToolUse`, after an edit tool,
+  notes the accepted decision(s) governing the file just edited (once per file
+  per session) and refreshes any open `decision-review` panel, debounced and
+  one at a time; it never starts a review. There is deliberately no pre-tool
+  hook: measured on Copilot CLI 1.0.93, a pre-tool hook that hangs holds the
+  tool call, which would make an advisory a gate. Hook context carries record
+  ids and statuses only, never titles or paths. No hook can block, deny,
+  approve, or rewrite anything: each returns at most `additionalContext`.
+  `ADRKIT_HOOKS=0` turns them off.
+  - The session summary adds at most about 5 s to the first prompt, and the
+    post-edit note holds a result at most about 2 s.
+  - Each `git` and `adr` call the hooks start has a 5-second limit, at most
+    two run at once, and the refresh they trigger has a 15-second limit.
+  - A failure is silent to the agent, with one logged warning.
+
+  Proposed in
+  [ADR-0049](docs/adr/0049-add-advisory-session-hooks-that-never-block-to-the-portable-agent-plugin.md)
+  (proposed); rung 1 of ADR-0014 with headless Copilot CLI 1.0.93 SDK-host
+  runs measuring 111 ms for the session summary and 104 to 110 ms for the
+  first post-edit check of a file. Unmeasured in the Copilot app, in an
+  interactive CLI session, and in subagent child sessions.
+
+- **The `decision-review` canvas shows provenance, review cost, and the
+  open-proposal queue (`adrkit` 0.6.0).** Each governing decision's evidence now names what tied
+  it to the change: for an inbound `@adr` marker, the changed file and line (the
+  `declaredBy` that `adr check --json` already reports); for an `affects`
+  match, the pattern, with a note that `adr check` does not say which changed
+  file matched it. The Run review button states how many `decision-checker`
+  calls a run makes (at most one per governing decision, and none when
+  `adr check` or `adr lint` fails; also `judgeCalls` in `get_state`) and is
+  disabled when there is nothing to judge. `refresh` also
+  runs `adr queue --format json`, at no AI cost, and the panel lists open
+  `proposed` records corpus-wide, read-only and without any ratify control; a
+  queue failure is a note and never touches the governing view. Proposed in
+  [ADR-0047](docs/adr/0047-show-provenance-review-cost-and-a-read-only-proposal-queue-in-the-decision-revie.md)
+  (proposed, amends ADR-0046); rung 1, with a headless Copilot CLI 1.0.93
+  SDK-host smoke. Unmeasured in the Copilot app.
+
+- **The agent plugin's Copilot extension registers three read-only tools,
+  `adr_check`, `adr_explain`, and `adr_lint` (`adrkit` 0.7.0).** Copilot's model can call them
+  directly; each runs one read-only `adr` subcommand with `--json` in the
+  session's repository and returns `{ tool, exitCode, report }`, where an exit
+  of `1` with a report is a finding, not a failure. The CLI is chosen by the
+  environment alone, in the workflow's order. Arguments are validated in the
+  extension (relative paths inside the repository, a symlinked corpus directory refused, no leading `-`, capped). A
+  rejected argument is never echoed back, and failures return fixed messages
+  rather than exception text; only a usage error (exit `2`) carries the CLI's
+  own message.
+  The tools follow the session's directory when it moves, which the extension's
+  own `process.cwd()` was measured not to do. A tool definition the runtime
+  refuses no longer takes the workflow and canvas down with it. The plugin still
+  ships no `.mcp.json`. Proposed in
+  [ADR-0048](docs/adr/0048-supply-read-only-adrkit-tools-to-github-copilot-through-the-plugin-extension-ins.md)
+  (proposed); rung 1 of ADR-0014 with headless Copilot CLI 1.0.93 measurements
+  and no model calls, unmeasured in the Copilot app.
+
+- **The agent plugin ships a read-only `decision-review` canvas for the GitHub
+  Copilot app (`adrkit` 0.5.0).** It is a panel showing the changed files, the
+  governing decisions, active proposals, history (listed, not judged), the
+  `adr check` and `adr lint` findings, and, once a review exists, the
+  `adr-review` verdicts and anything `unverified`. Ask the agent in an app
+  session to "open the decision-review canvas". Its actions are `get_state`,
+  `refresh` (re-runs `git diff`, `adr check`, and `adr lint`; no AI spend),
+  `show_review` (displays a result you already have), and `run_review`, which
+  starts `adr-review` and spends AI credits. It writes nothing. The panel is
+  served from a loopback-only server started when the canvas opens, behind a
+  per-panel token, a Content-Security-Policy, and `textContent`-only rendering,
+  so repository text never renders as markup. It takes its directory from the
+  session and chooses the CLI by the environment alone, in the workflow's order.
+  Canvases render only in the Copilot app; a CLI terminal session has none. The
+  workflow and canvas now register in one `joinSession`, each guarded so a
+  failure in one does not stop the other. Authorized by
+  [ADR-0046](docs/adr/0046-ship-a-read-only-decision-review-canvas-for-the-github-copilot-app-in-the-portab.md)
+  (accepted); rung 1 of ADR-0014 with a headless Copilot CLI 1.0.93 SDK-host
+  smoke and maintainer sessions in Copilot app 1.1.27, which found two defects
+  fixed before release (a `null` open input, and the agent relabelling a run
+  the panel started). The plugin has no tag and ships on merge to `main`.
+
+- **The agent plugin ships an advisory `adr-review` dynamic workflow for
+  GitHub Copilot CLI (`adrkit` 0.4.0).** It collects the changed files, runs
+  `adr check --json` and `adr lint`, then asks `adrkit:decision-checker` for a
+  `consistent`, `conflicts`, or `unclear` verdict per governing decision. It is
+  read-only and has no exit-code authority: `copilot workflow run` exits `0`
+  whatever the run does. The one gating rule is that the run's status is
+  `completed` and `result.status` is `"ok"`; `status` is `ok`, `findings`,
+  `incomplete` (a governing decision has no usable verdict, or `origin/main`
+  did not resolve and only uncommitted edits were reviewed), or `usage-error`
+  (including an explicit `base` that does not resolve, and an unresolved
+  `origin/main` over a clean working tree). The other result fields are detail,
+  not the gate. The CLI is chosen by the environment alone (`ADRKIT_CLI`, then
+  the repo-local binary only when `ADRKIT_ALLOW_REPO_CLI=1`, then `PATH`); `cli`
+  and `allowRepoCli` are deliberately not workflow arguments. On Windows, use
+  `ADRKIT_CLI` pointing at `@adrkit/cli`'s `dist/index.js`, because the
+  repo-local `adr.cmd` cannot run without a shell. Measured on Copilot CLI
+  1.0.92 only. `claude plugin validate` passes with the new `extensions/`
+  directory, APM 0.33.0 installs it into `apm_modules` and
+  deploys it to no target (its one `Unrecognized plugin manifest $schema`
+  warning comes from the manifest's existing `$schema` field), and a native opencode load is unmeasured. Authorized by
+  [ADR-0045](docs/adr/0045-ship-an-advisory-adr-review-dynamic-workflow-in-the-portable-agent-plugin.md)
+  (accepted); rung 1 of ADR-0014 with a live Copilot CLI 1.0.92 smoke. The
+  plugin has no tag and ships on merge to `main`.
+
+### Changed
+
+- **`adr accept` refuses `--by` given more than once** (exit `2`), as the review
+  commands do. It used to keep the last value silently, and `--by` names the
+  one person ratifying the record.
+
+### Fixed
+
+- **One reviewer no longer meets a quorum of two.** `adr accept`'s quorum check
+  and `adr queue`'s `approvalCount` now count distinct identities, comparing
+  them by an ASCII casefold of the whole identity, so `@bob` and `@Bob` are one
+  approval. Before, a record listing one person under two spellings met
+  `review.quorum: 2`. `adr approve` treats a case variant as already approved,
+  and only the objector, in any case, may resolve an objection
+  ([ADR-0051](docs/adr/0051-record-review-state-with-adr-approve-adr-object-and-adr-resolve.md),
+  proposed, amending ADR-0044's count).
+- **`adr accept` refuses a ratifier with control or invisible characters.** The
+  schema's email form admits an escape sequence or a bidi override; `--by` with
+  one is now a usage error in `adr accept` and the review commands, so none of
+  them writes one into a record or echoes it to a terminal. ZWNJ and ZWJ
+  (U+200C, U+200D) stay allowed inside an email address, where some scripts
+  need them.
+
+- **The agent plugin's Copilot extension closes the review follow-ups from
+  0.6.0 to 0.8.0 (`adrkit` 0.8.1).** No new surface and no new ADR; ADR-0048
+  and ADR-0049 are amended in place where a stated limitation is gone.
+  - **The `adr-review` workflow follows `/cd`.** It reads the session
+    directory the tools already tracked through `session.context_changed`,
+    now shared in `session-dir.mjs`, instead of the extension's
+    `process.cwd()`, which does not move.
+  - **Wide changes fit the command line.** `adr check` runs in batches of
+    about 24 KiB of arguments, and the reports are merged, in the workflow,
+    the canvas, `adr_check`, and the session-start hook. A merged report
+    carries `batches` and no `markerScan`. Echoed file lists stop at 200
+    paths, with `filesOmitted` counting the rest. Workflow results add
+    `filesDigest`, so the canvas compares a capped result by its full list.
+  - **A wide review's Judge sees what matters.** It is shown the paths that
+    declared its decision first, and the exact `git diff --name-only` range
+    for the rest. An explicit `files` list longer than 200 paths makes the
+    review `incomplete` at best, because the rest cannot be shown or listed.
+  - **Commands cannot outlive their limits or the extension.** On macOS and
+    Linux a timeout ends the whole process group, including a grandchild
+    behind a version-manager shim. Groups still running are killed when the
+    extension exits, or when it is stopped by SIGTERM, SIGINT, or SIGHUP.
+    Every command has a 120 s ceiling. The session-start summary stops
+    starting work once its deadline passes. On Windows only the direct child
+    is ended.
+
+  Rung 1 of ADR-0014: unit tests observed failing first, plus headless
+  Copilot CLI 1.0.93 SDK-host runs (0 AI credits). Those runs showed the
+  shared directory tracker following `metadata.setWorkingDirectory`, and
+  child process groups ending when the extension is stopped by SIGTERM or by
+  `disconnect` and `client.stop()`. The workflow was not run live, and all of
+  this is unmeasured in the Copilot app.
+
+### Security
+
+- **No CLI stderr or exception text reaches a model or a page from the agent
+  plugin's Copilot extension (`adrkit` 0.8.1).** The workflow result, the
+  `decision-review` panel's notes, `/api/state`, agent canvas results, tool
+  results, and hook context now carry fixed messages chosen by code. Each
+  message names the program that failed. That includes the `adr_check` tool's
+  fallback note, which used to repeat git's stderr, and argument validation,
+  which used to echo the refused value. A run's own error text is no longer
+  shown on the panel. The tools' capped, stack-stripped stderr on exit 2 is
+  unchanged.
+
+### Documentation
+
+- **Recorded why the agent plugin declares no Agent Plugins 1.0 `extensions` logo.**
+  On Copilot CLI 1.0.93 an `extensions` object in `.claude-plugin/plugin.json` stops
+  the plugin's extension (workflow and canvas) from loading, although `claude plugin
+  validate` only warns and APM accepts it. The manifest is unchanged. The README
+  launcher links were checked to round-trip exactly and the launcher returns HTTP 200;
+  I followed both in Copilot app 1.1.27 (2026-10-08): each opened its onboarding,
+  and after installing, the app showed the extension and recognized the
+  `decision-review` canvas.
+
+## [0.17.0] - 2026-10-03
+
+This release changes only the governing-decisions Action. The four npm
+packages move to 0.17.0 in lockstep and carry no behavior change from 0.16.0.
+Consumers of `packages/ci@v0` pick up the new comment when `v0` moves to this
+release.
+
+### Changed
+
+- **The governing-decisions comment links each record and folds long
+  lists.** Every record id, including a superseded record's successor, now
+  links to the record at the commit the run evaluated (`GITHUB_SHA`), and
+  each `@adr` declaration links to its line. Links are built from the
+  workflow's server URL, so they resolve on GitHub Enterprise Server too. A
+  path that is absolute, escapes the tree, or holds a control character is
+  left unlinked. A one-line tally under the heading gives the
+  accepted-decision count. Up to ten governing decisions stay expanded, and
+  more collapse behind a summary that carries the count. Active proposals
+  and historical records are always collapsed, since neither binds the
+  change. When the body has to be truncated, every open collapsed section is
+  closed first so the truncation notice stays visible. The hidden marker is
+  still the first line, and every existing display cap still applies
+  ([#257](https://github.com/mbeacom/adrkit/pull/257)).
+
+  **The comment's layout is not a documented contract, but it did change.**
+  The `#### Active proposals touching this change` and
+  `#### Historical records that once covered this change` headings are now
+  `<summary>` lines of collapsed `<details>` blocks, with the record count
+  appended. Anything that scrapes posted comments for those headings needs
+  updating; the `<!-- adrkit:ci -->` marker that identifies the comment is
+  unchanged.
+
+## [0.16.0] - 2026-10-01
+
+### Security
+
+- **The Action bundles carry `undici` 6.29.0**, up from 6.27.0, closing
+  [GHSA-rfgv-xxqx-mfg5](https://github.com/advisories/GHSA-rfgv-xxqx-mfg5)
+  (high): a denial of service through an unrequested WebSocket subprotocol.
+  `undici` reaches both Actions through `@actions/github` and
+  `@actions/http-client`. Consumers of `packages/ci@v0` and
+  `packages/ci/queue@v0` pick it up when `v0` moves to this release; anyone
+  pinned to `v0.15.0` or earlier should move to `v0.16.0`
+  ([#251](https://github.com/mbeacom/adrkit/pull/251)).
+
+### Added
+
+- **`adr accept <id> --by <identity>`** ratifies a `proposed` record. It sets
+  `status: accepted`, `provenance.ratifiedBy`, and `review.decidedAt`, and
+  changes no other line. It refuses, with the file untouched, a record that is
+  not `proposed`, has an unresolved objection, is short of its
+  `review.quorum`, or would not be valid. `--by` is required and never
+  inferred. This is the third writing command, and no agent surface runs it
+  ([ADR-0044](docs/adr/0044-ratify-a-proposed-record-with-adr-accept-and-present-the-queue-for-terminals.md),
+  accepted).
+- **`adr queue` has a terminal view.** `--format` now defaults to `auto`: a
+  TTY gets a width-aware list with SLA state, days to deadline, approvals,
+  objections, and the next `adr accept` command or the reason acceptance is
+  blocked. Piped, redirected, and captured output is still the Markdown report,
+  byte for byte. `--format terminal` and `--format markdown` choose
+  explicitly.
+- **`acceptAdrSource` in `@adrkit/core`**, the pure transition behind
+  `adr accept`: given a record's source text, a ratifier, and a timestamp, it
+  returns the new text or a typed refusal. This adds a runtime export.
+
+### Changed
+
+- **`adr queue --format` defaults to `auto` instead of `markdown`.** Only stdout
+  attached to a terminal sees a difference. Pipes, redirects, CI, the
+  managed-issue Action, and agents still receive the Markdown report byte for
+  byte, and `--format markdown` restores it in a terminal.
+- **The toolchain moved from Bun 1.3.14 to 1.4.2**
+  ([#249](https://github.com/mbeacom/adrkit/pull/249)). The published packages
+  are still Node-targeted and are now built with 1.4.2. The Action bundles are
+  about 25% smaller because 1.4.2 drops the parts of `zod` nothing calls:
+  every error-message locale except English, and unused helpers. Apart from
+  that and the `undici` update under Security, the bundles contain the same
+  modules as in 0.15.0.
+
+## [0.15.0] - 2026-09-28
+
+### Security
+
+- **`gate-change-acknowledged` now counts only when the latest labeler holds
+  the `admin` or `maintain` role**, read live from the issue-event history and
+  the collaborator-permission API, rather than trusting that anyone able to
+  apply the label (triage or write access) is a sufficient authorizer. A
+  contributor granted triage can no longer acknowledge their own gate change or
+  another contributor's. Anything that cannot be attributed or verified does
+  not count. Two residuals of this rule are recorded in the ADR rather than
+  closed. If
+  the event history lags a removal and re-application of the label, a run
+  already in flight, the maintainer's own labeling run included, can credit
+  the earlier application. And someone with write access who renames the
+  label away before a push and back after it keeps an earlier
+  acknowledgment through that push's dismissal.
+  Proposed by @mbeacom in review of PR #219, tracked as
+  [#232](https://github.com/mbeacom/adrkit/issues/232), recorded in
+  [ADR-0042](docs/adr/0042-count-a-gate-change-acknowledgment-only-when-an-admin-or-maintainer-applied-it.md).
+
+### Added
+
+- **A `regenerate-artifacts` label for Dependabot pull requests.** Applying it
+  runs `.github/workflows/regenerate-artifacts.yml`, which rebuilds the committed
+  `packages/ci/dist` bundles and `schema/adr.schema.json` from `main`'s scripts
+  and pushes one commit, so a bump of a bundled dependency no longer needs a
+  linux/amd64 rebuild by hand
+  ([ADR-0041](docs/adr/0041-regenerate-committed-artifacts-on-dependabot-pull-requests-with-default-branch-s.md)).
+  Eligibility — Dependabot's own pull request, dependency fields and `bun.lock`
+  only, unmoved since labelling — is decided by
+  `scripts/check-regeneration-eligibility.ts`. Dependency code runs only in a
+  job with a read-only token and no secret; the only write credential is a
+  GitHub App token in a job that checks nothing out. Repository-internal: no
+  published package, CLI, or Action behaviour changes.
+
+- **`bun run check:stale-refs` — a repository guard for stale prose citations.**
+  Present-tense documentation that cites a `superseded`, `rejected`, or
+  `deprecated` record without saying so now fails `clean-clone-builds`. A
+  citation is acknowledged when the same paragraph or list item names the
+  successor. Scanned: `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`,
+  `MANIFEST.md`, `docs/` and `site/src/content/docs/`. Deliberately not scanned:
+  `docs/adr/`, `CHANGELOG.md`, `specs/`, `plan.md`, and source — all of which
+  narrate history correctly. This is the prose half of class 2 in
+  [ADR-0040](docs/adr/0040-keep-derived-surfaces-in-lockstep-with-three-mechanisms-matched-to-three-classes.md);
+  the `@adr` marker half already ships as `stale-marker`. No CLI surface, no
+  schema change, and no change to `adr lint`, `adr check`, or the
+  governing-decisions Action.
+
+  Six defects found in review of #217 were fixed before it landed, each observed
+  failing as a test first (ADR-0016): repo-relative paths are normalized to
+  forward slashes, so the corpus exclusion works on Windows (reproduced by
+  @davesheffer on Bun 1.3.14 while all 68 tests passed); any symlink at or under
+  a scanned path is refused rather than followed; an unterminated `---` no longer
+  drops the whole document; a closing fence may not carry an info string; ADR
+  links are recognized at the extensionless site routes `gen-adr-pages.ts`
+  actually emits; and the successor index is sorted with `compareCodeUnits`
+  rather than resting on `adr graph`'s locale-dependent edge order.
+
+  A second review round found three more, also observed failing first: the
+  symlink check examined only a path's final entry, so a symlinked *ancestor*
+  (`site/src/content`) still let the walk read outside the root; it ran after the
+  exclusion, so a symlinked `docs/adr` passed unchecked; and the `adr/` anchor
+  used `\b`, which finds a boundary after the hyphen in `not-adr/`, reading an
+  unrelated route as a local citation. Every path component is now checked from
+  the root down, before the exclusion, and the anchor is a path-segment boundary.
+
+### Changed
+
+- **BREAKING: ADR JSON Schema v0.2.0 — `date-time` fields require seconds.**
+  `provenance.importedFrom.importedAt`, `review.queuedAt`, `review.escalatedAt`,
+  `review.decidedAt` and `evaluation.ranAt` must now be RFC 3339 date-times with
+  seconds: `2026-01-01T12:30Z` is rejected, `2026-01-01T12:30:00Z` is accepted.
+  **Migration: append `:00` to any minutes-only value** in those five fields.
+  This applies to every record, including one that declares
+  `schemaVersion: 0.1.0` — `schemaVersion` records the version a record was
+  written against, it does not select the rules `adr lint` applies. The `adr lint`
+  message names the fix. Fractional seconds and `±HH:MM` offsets are unchanged.
+  The fields already declared `"format": "date-time"`, which never allowed a
+  minutes-only time; the `pattern` now agrees with it.
+
+  `SCHEMA_VERSION` is `0.2.0`, the `$id` is
+  `https://adrkit.dev/schema/adr/v0.2.0/adr.schema.json`, and `adr new` writes
+  `schemaVersion: 0.2.0`. Existing records keep the version they declare.
+  `@adrkit/core` and `@adrkit/mcp` now declare `zod` as `^4.6.5`, lifting the
+  `>=4.4.3 <4.5` hold below; zod 4.5.0 is where seconds became mandatory
+  ([colinhacks/zod#6457](https://github.com/colinhacks/zod/pull/6457)).
+
+  **v0.1.0 is still served, byte for byte**, at
+  `https://adrkit.dev/schema/adr/v0.1.0/adr.schema.json`: ADR-0011 makes every
+  published schema path immutable. Prior versions are committed under
+  `schema/versions/`, the site serves and byte-checks each at its own `$id`, and
+  a test pins v0.1.0's published SHA-256. This closes ADR-0011 action item 6.
+  Tracked as [#235](https://github.com/mbeacom/adrkit/issues/235), recorded in
+  [ADR-0043](docs/adr/0043-publish-schema-v0-2-0-with-rfc-3339-seconds-retain-v0-1-0-and-validate-every-rec.md)
+  (proposed).
+- **`@adrkit/mcp` now runs on `@modelcontextprotocol/server@2.1.0`**, from
+  2.0.0, with the dev-only `@modelcontextprotocol/client` moved with it so that
+  one `@modelcontextprotocol/core@2.1.0` resolves in the tree. Both stay
+  exact-pinned. Tool names, schemas, and results are unchanged on both protocol
+  eras. Every `tools/list` and `tools/call` response to the official MCP
+  Inspector was byte-identical to the 2.0.0 build, on both eras.
+  **One lifecycle change comes from the SDK
+  ([modelcontextprotocol/typescript-sdk#2494](https://github.com/modelcontextprotocol/typescript-sdk/pull/2494)):**
+  when stdin closes, `adrkit-mcp` now shuts down at once (exit `0`, nothing on
+  stderr), as the MCP stdio binding asks. A request still in flight at that
+  moment is aborted and not answered. MCP clients keep stdin open until they have
+  their responses, so they are unaffected. A script that pipes requests in and
+  closes stdin straight away (`printf … | adrkit-mcp`) can now lose its last
+  responses. It has to keep stdin open until it has read them. Evidence is
+  recorded in
+  [ADR-0018](docs/adr/0018-adopt-mcp-sdk-v2-and-serve-protocol-revision-2026-07-28-dual-era.md).
+  Supersedes Dependabot #225 and #226, which could not land separately.
+
+### Fixed
+
+- **`@adrkit/core` 0.14.0 could validate timestamps more strictly than its
+  published schema.** It declared `zod` as `^4`, so a fresh install could
+  resolve zod 4.5 or later, whose `z.iso.datetime()` requires seconds
+  ([colinhacks/zod#6457](https://github.com/colinhacks/zod/pull/6457)). Such an
+  install rejected a minutes-only `importedAt`, `queuedAt`, `escalatedAt`,
+  `decidedAt`, or `ranAt` that the published `v0.1.0` JSON Schema accepts.
+  In 0.15.0 the two agree again: `zod` is `^4.6.5` and the published schema is
+  `v0.2.0`, which requires seconds too — see **Changed**. (A temporary
+  `>=4.4.3 <4.5` cap, #236, held that line on `main` until the schema was ready
+  and never shipped.)
+
+- **`@adrkit/core` and `@adrkit/catalog-backstage` declared `yaml` as the
+  `latest` dist-tag instead of a range.** A published `latest` resolves to
+  whatever is newest at the consumer's install time, including a future major.
+  In this repository it also floated `yaml` inside every unrelated dependency
+  update: #227 bumped only `@types/bun`, yet re-resolved `yaml` 2.9.0 → 2.9.1,
+  rewrote the committed `packages/ci/dist` bundles, and failed
+  `clean-clone-builds` despite `yaml` being excluded from that Dependabot group.
+  Both now declare `^2.9.0`. The Action bundles ship `yaml` 2.9.1, taken as
+  its own update (#237) and rebuilt with the `regenerate-artifacts` label
+  (ADR-0041).
+- **`site/src/content/docs/commands.mdx` cited ADR-0021 as the live authority**
+  for the marker contract, which ADR-0022 superseded. Found by the new guard
+  before it was wired in (ADR-0016).
+- **The network-denial step count for `clean-clone-builds` had drifted by one**
+  before this change, in all five places that state it —
+  `specs/010-catalog-backstage/evidence/observed-failing-register.md` §4.6
+  (which declares itself canonical), `spec.md` FR-050, `tasks.md` T093, the
+  `ci.yml` workflow comment, and
+  `evidence/negative-cases/clean-clone-offline/README.md` (twice). All are
+  corrected to the current seventeen post-install steps, sixteen of them
+  network-denied, with the drift recorded rather than tidied away. §4.6 claims
+  the others point at it rather than restate it; none did, and that is recorded
+  too.
+
+## [0.14.0] - 2026-09-22
+
 ### Fixed
 
 - **The bootstrap offer reads every bucket, and its write path works
@@ -67,7 +1038,67 @@ Until `1.0.0`, minor releases may include breaking changes
   into `/adr-context` and `/adr-check`.
 
 
+### Changed
+
+- **ADR-0037 and ADR-0039 are ratified.** Both were agent-drafted and explicitly
+  accepted by `@mbeacom` on 2026-09-21, with `provenance.ratifiedBy`,
+  `review.approvals`, and `review.decidedAt` recorded. ADR-0037 ("Treat generated
+  knowledge systems as downstream read models, not decision authorities") was
+  ratified within the 30-day ARB SLA opened 2026-08-30. Neither decision changed
+  from its proposal.
+
 ### Added
+
+- **`adr explain --as-of <date|ref>` answers which decisions governed a path on a
+  past date.** "Which decisions governed this file when this code was written?" is
+  the question every archaeology session asks, and the corpus already held both
+  halves of the answer: every record carries a `date`, and a superseded record
+  names its successor. A valid-time window therefore opens on a record's own
+  `date` and closes on its immediate successor's, with **no schema change**. A
+  record superseded today is reported as governing then, with its window printed
+  beneath its present status — both facts are true, and a reader needs both.
+  Windows are half-open, so the successor owns its own start day and exactly one
+  record along a supersession chain is in force on any date. The value is read as
+  a date first (`YYYY-MM-DD`, or an ISO datetime with an explicit timezone, via
+  the same `resolveAsOf` rule `adr queue` uses) and only otherwise as a git ref,
+  peeled with `rev-parse --verify <ref>^{commit}` and dated by that commit's
+  committer date — so a tag named `2026-03-01` reads as a date.
+
+  Three boundaries are load-bearing. **`deprecated` is reported as
+  `undetermined`, not guessed at**: the schema allows `supersededBy` only on
+  `superseded`, so a deprecated record records no date it stopped governing, and
+  a confidently wrong archaeology answer is worse than none. A `rejected` record
+  is history on every date, because it was in force on none. **`--as-of` re-dates
+  the corpus, never the working tree** — `affects` patterns and `@adr` markers are
+  still read from today's records and today's files; reading file contents at a
+  past ref is a strictly larger contract and is not attempted, and the view prints
+  a note saying so, because the evidence lines are the one thing that is not
+  re-dated. **A marker that was
+  accurate on the asked-for date is no longer reported stale**, so part A's
+  `stale-marker` warning and this view cannot give two answers to one question.
+
+  Additive throughout: without the flag, stdout and `--json` are byte-identical to
+  before, and with it the present-tense `governing`, `activeProposals`, and
+  `history` keys keep their meaning underneath a new `asOf` block. The temporal
+  kernel is pure — no clock, no filesystem, no subprocess — and git resolution is
+  confined to the CLI boundary, the first subprocess in `@adrkit/cli`. New
+  `@adrkit/core` exports: `buildDecisionWindows`, `decisionWindowFor`,
+  `isInvertedWindow`, `standingAsOf`, `wasGoverningAsOf`, `resolveDecisionsAsOf`. Implements part B of
+  [#116](https://github.com/mbeacom/adrkit/issues/116) (part A shipped in
+  [#187](https://github.com/mbeacom/adrkit/pull/187)), ratified as
+  [ADR-0039](docs/adr/0039-derive-a-valid-time-window-from-date-and-supersession-and-resolve-a-git-ref-at-th.md).
+
+  Two defects in the implementing mechanic were found in review and are recorded
+  in that ADR. The subprocess wrapper was copied from a Bun-only adapter and used
+  `Bun.spawn`; `@adrkit/cli` builds with `--target=node` and `bun build` does not
+  shim the `Bun` global, so `--as-of <ref>` was a `ReferenceError` in every
+  published install — reported, through a too-broad `catch`, as "git is not
+  installed or not on PATH". It now uses `node:child_process` and catches only
+  `ENOENT`, with a shipped-source contract test and a Node-runtime smoke case as
+  guards. Separately, an inverted supersession window (successor dated before the
+  record it replaced) was rendered as `in force <opens> → <closes>` even though
+  the kernel refuses to call it governing on any date; `isInvertedWindow` is now
+  shared by the kernel and the renderer.
 
 - **The agent plugin offers the bootstrap decision record (`adrkit` 0.3.0).** A
   repository with no ADR corpus, or one whose corpus never recorded why it keeps
@@ -1466,7 +2497,15 @@ against live Spec Kit, rather than reasoning about it:
 - Node-targeted published distribution of all packages, smoke-tested under Node
   22 and 24.
 
-[Unreleased]: https://github.com/mbeacom/adrkit/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/mbeacom/adrkit/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/mbeacom/adrkit/compare/v0.20.0...v0.20.1
+[0.20.0]: https://github.com/mbeacom/adrkit/compare/v0.19.0...v0.20.0
+[0.19.0]: https://github.com/mbeacom/adrkit/compare/v0.18.0...v0.19.0
+[0.18.0]: https://github.com/mbeacom/adrkit/compare/v0.17.0...v0.18.0
+[0.17.0]: https://github.com/mbeacom/adrkit/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/mbeacom/adrkit/compare/v0.15.0...v0.16.0
+[0.15.0]: https://github.com/mbeacom/adrkit/compare/v0.14.0...v0.15.0
+[0.14.0]: https://github.com/mbeacom/adrkit/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/mbeacom/adrkit/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/mbeacom/adrkit/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/mbeacom/adrkit/compare/v0.10.0...v0.11.0
@@ -1477,6 +2516,7 @@ against live Spec Kit, rather than reasoning about it:
 [0.6.0]: https://github.com/mbeacom/adrkit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mbeacom/adrkit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mbeacom/adrkit/compare/v0.3.0...v0.4.0
+[spec-kit-0.1.5]: https://github.com/mbeacom/adrkit/compare/spec-kit-v0.1.4...spec-kit-v0.1.5
 [spec-kit-0.1.4]: https://github.com/mbeacom/adrkit/compare/spec-kit-v0.1.3...spec-kit-v0.1.4
 [spec-kit-0.1.3]: https://github.com/mbeacom/adrkit/compare/spec-kit-v0.1.2...spec-kit-v0.1.3
 [spec-kit-0.1.2]: https://github.com/mbeacom/adrkit/compare/spec-kit-v0.1.1...spec-kit-v0.1.2

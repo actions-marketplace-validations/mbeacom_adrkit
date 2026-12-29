@@ -516,6 +516,186 @@ describe('sdk dependency boundary (ADR-0031)', () => {
   });
 });
 
+describe('portal dependency boundary (ADR-0054)', () => {
+  const PORTAL_MANIFEST = 'packages/portal/package.json';
+
+  function portalManifest(dependencies: Record<string, string> = { '@adrkit/sdk': 'workspace:*' }): string {
+    return JSON.stringify(
+      {
+        name: '@adrkit/portal',
+        version: '0.0.0',
+        private: true,
+        dependencies,
+        devDependencies: { '@types/bun': 'latest' },
+      },
+      null,
+      2,
+    );
+  }
+
+  test('allows exactly the workspace sdk, plus @types/bun', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, PORTAL_MANIFEST), portalManifest());
+    await expect(checkDependencyRules(root)).resolves.toEqual({ ok: true, violations: [] });
+  });
+
+  // ADR-0054 clause 1: the portal is the SDK's in-repo consumer, so it reaches core only
+  // through the SDK. A direct core edge would make it a second caller of core, the thing
+  // ADR-0031 clause 8 asked a consumer not to be. This is also the only proof the entry
+  // exists: without it the package is silently unconstrained.
+  //
+  // ADR-0016 clause 2: observed failing before the entry was added. With the entry absent,
+  // this test returned `{ ok: true, violations: [] }`; the retained input is the manifest
+  // below, unchanged.
+  test('proves the portal allowlist entry exists, by rejecting a direct @adrkit/core dependency', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, PORTAL_MANIFEST), portalManifest({ '@adrkit/sdk': 'workspace:*', '@adrkit/core': 'workspace:*' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((violation) => `${violation.dependency}: ${violation.reason}`)).toEqual([
+      '@adrkit/core: @adrkit/portal declares a dependency outside its allowed public surface',
+    ]);
+  });
+
+  // ADR-0030 clause 1 rules out a Markdown library (ADR-0054's Markdown options).
+  test('rejects a third-party Markdown library', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, PORTAL_MANIFEST), portalManifest({ '@adrkit/sdk': 'workspace:*', marked: '^15' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.violations.map((violation) => violation.dependency)).toEqual(['marked']);
+  });
+
+  test('rejects the cli', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, PORTAL_MANIFEST), portalManifest({ '@adrkit/sdk': 'workspace:*', '@adrkit/cli': 'workspace:*' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.violations.map((violation) => violation.dependency)).toEqual(['@adrkit/cli']);
+  });
+});
+
+describe('server dependency boundary (ADR-0055)', () => {
+  const SERVER_MANIFEST = 'packages/server/package.json';
+
+  function serverManifest(extra: Record<string, string> = {}): string {
+    return JSON.stringify(
+      {
+        name: '@adrkit/server',
+        version: '0.0.0',
+        private: true,
+        dependencies: { '@adrkit/portal': 'workspace:*', '@adrkit/sdk': 'workspace:*', ...extra },
+        devDependencies: { '@types/bun': 'latest' },
+      },
+      null,
+      2,
+    );
+  }
+
+  test('allows exactly the workspace sdk and portal, plus @types/bun', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, SERVER_MANIFEST), serverManifest());
+    await expect(checkDependencyRules(root)).resolves.toEqual({ ok: true, violations: [] });
+  });
+
+  // ADR-0055 clause 10: the SDK is the door. A direct core edge would make the server a
+  // second caller of core, and is the only proof the entry exists: without it the package
+  // is silently unconstrained.
+  //
+  // ADR-0016 clause 2: observed failing before the entry was added. With the entry absent,
+  // this test returned `{ ok: true, violations: [] }`; the retained input is the manifest
+  // below, unchanged.
+  test('proves the server allowlist entry exists, by rejecting a direct @adrkit/core dependency', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, SERVER_MANIFEST), serverManifest({ '@adrkit/core': 'workspace:*' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((violation) => `${violation.dependency}: ${violation.reason}`)).toEqual([
+      '@adrkit/core: @adrkit/server declares a dependency outside its allowed public surface',
+    ]);
+  });
+
+  // ADR-0055 fact 4 and Option D: no HTTP framework.
+  test('rejects an HTTP framework', async () => {
+    for (const framework of ['hono', '@hono/node-server', 'express', 'fastify']) {
+      const root = await resetTestDir(DIR_NAME);
+      await writeText(join(root, SERVER_MANIFEST), serverManifest({ [framework]: '^1' }));
+      const result = await checkDependencyRules(root);
+      expect(result.violations.map((violation) => violation.dependency)).toEqual([framework]);
+    }
+  });
+
+  test('rejects the cli and the stdio MCP server', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(
+      join(root, SERVER_MANIFEST),
+      serverManifest({ '@adrkit/cli': 'workspace:*', '@adrkit/mcp': 'workspace:*' }),
+    );
+    const result = await checkDependencyRules(root);
+    expect(result.violations.map((violation) => violation.dependency).sort()).toEqual(['@adrkit/cli', '@adrkit/mcp']);
+  });
+});
+
+describe('ci surface admits the portal generator (ADR-0054 item 4)', () => {
+  const CI_MANIFEST = 'packages/ci/package.json';
+
+  function ciManifest(extra: Record<string, string> = {}): string {
+    return JSON.stringify(
+      {
+        name: '@adrkit/ci',
+        version: '0.1.0',
+        private: true,
+        dependencies: {
+          '@actions/core': '^3.0.1',
+          '@actions/github': '^9.1.1',
+          '@adrkit/core': 'workspace:*',
+          '@adrkit/portal': 'workspace:*',
+          ...extra,
+        },
+        devDependencies: { '@types/bun': 'latest' },
+      },
+      null,
+      2,
+    );
+  }
+
+  // ADR-0016 clause 2: observed failing before the entry was widened. With
+  // `@adrkit/portal` added to packages/ci/package.json and the allowlist unchanged, this
+  // test (and `passes on the current workspace tree` above) returned
+  // `@adrkit/ci declares a dependency outside its allowed public surface` for
+  // `dependencies.@adrkit/portal`.
+  test('allows core, the GitHub toolkit, and the private portal generator', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, CI_MANIFEST), ciManifest());
+    await expect(checkDependencyRules(root)).resolves.toEqual({ ok: true, violations: [] });
+  });
+
+  // The widening is the portal alone. The SDK reaches the bundle only through the portal,
+  // whose own entry confines it; a direct SDK edge here would let the Action reach around
+  // the generator. ADR-0016 clause 2: observed failing by temporarily adding
+  // '@adrkit/sdk' to the ci allowlist, which turned this into `{ ok: true }`.
+  test('rejects a direct @adrkit/sdk dependency', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, CI_MANIFEST), ciManifest({ '@adrkit/sdk': 'workspace:*' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((violation) => `${violation.dependency}: ${violation.reason}`)).toEqual([
+      '@adrkit/sdk: @adrkit/ci declares a dependency outside its allowed public surface',
+    ]);
+  });
+
+  test('rejects the cli', async () => {
+    const root = await resetTestDir(DIR_NAME);
+    await writeText(join(root, CI_MANIFEST), ciManifest({ '@adrkit/cli': 'workspace:*' }));
+
+    const result = await checkDependencyRules(root);
+    expect(result.violations.map((violation) => violation.dependency)).toEqual(['@adrkit/cli']);
+  });
+});
+
 describe('mcp dependency boundary (Phase 5)', () => {
   test('allows exactly core, the pinned SDK server, and zod, plus the dev-only SDK client and @types/bun', async () => {
     const root = await resetTestDir(DIR_NAME);

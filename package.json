@@ -1,10 +1,10 @@
 {
   "name": "adrkit",
-  "version": "0.13.0",
+  "version": "0.20.1",
   "description": "Decision memory for human and agent-authored plans \u2014 machine-readable, CI-enforceable architecture decision records.",
   "type": "module",
   "private": true,
-  "packageManager": "bun@1.3.14",
+  "packageManager": "bun@1.4.2",
   "license": "Apache-2.0",
   "author": "Mark Beacom (@mbeacom)",
   "homepage": "https://github.com/mbeacom/adrkit#readme",
@@ -37,7 +37,9 @@
     "check:freeze-hashes": "bun run scripts/check-freeze-hashes.ts",
     "check:doc-pins": "bun run scripts/check-doc-cli-versions.ts",
     "check:site-grammar": "bun run scripts/check-site-corpus-grammar.ts",
+    "check:stale-refs": "bun run scripts/check-stale-adr-references.ts",
     "emit:manifest": "bun run scripts/emit-manifest.ts",
+    "emit:portal-vendor": "bun run scripts/emit-portal-vendor.ts",
     "check:dco": "bun run scripts/check-dco.ts",
     "check:gate-integrity": "bun run scripts/check-gate-integrity.ts",
     "check:ci-comment": "bun run scripts/check-ci-comment.ts",
@@ -52,6 +54,6 @@
   "devDependencies": {
     "@types/bun": "latest",
     "typescript": "^6",
-    "zod": "^4"
+    "zod": "^4.6.6"
   }
 }

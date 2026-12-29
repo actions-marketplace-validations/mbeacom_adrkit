@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-Install Bun 1.3.14, then run:
+Install Bun 1.4.2, then run:
 
 ```bash
 bun install --frozen-lockfile
@@ -107,6 +107,27 @@ negative case is mandatory.
 This applies beyond tests. If you are claiming "X is not there," make sure you
 checked the only place it could be.
 
+### 4. Derived state is generated; claims about the tree are verified by you
+
+Three kinds of drift, three different mechanisms
+([ADR-0040](./docs/adr/0040-keep-derived-surfaces-in-lockstep-with-three-mechanisms-matched-to-three-classes.md)):
+
+- **Derived inventory** — `MANIFEST.md`'s record table is generated. Run
+  `bun run emit:manifest`; never hand-edit the block between its markers.
+- **Referential integrity** — `bun run check:stale-refs` fails when a document
+  that speaks in the present tense cites a record that is no longer live without
+  saying so. The two states acknowledge differently: a **superseded** record
+  needs its *successor named* in the same paragraph or list item, because the
+  successor is the only thing that tells a reader where to go next; a
+  **rejected** or **deprecated** record has no successor, so its paragraph must
+  carry the *status word* instead. Narration of history belongs in `docs/adr/`,
+  `CHANGELOG.md`, or `specs/`, which are deliberately not scanned.
+- **Implementation claims** — no tool can decide whether an ADR action item is
+  *done*; that is a judgment about the tree. Before ticking a checkbox, verify
+  the claim against the repository, and leave the item unchecked when the
+  evidence does not support it. An ADR that claims work the tree does not
+  contain is worse than one that claims nothing.
+
 ## What to expect from CI on your PR
 
 This repository runs its own governing-decisions Action against pull requests.
@@ -171,18 +192,39 @@ The `@adrkit/ci` Action ships a committed, self-contained bundle at
 `packages/ci/dist/index.js`, and CI enforces that it matches source with a
 `git diff --exit-code packages/ci/dist` gate.
 
-**Rebuild the bundle under `linux/amd64` Bun 1.3.14**, not on a Mac. Bun's
+**Rebuild the bundle under `linux/amd64` Bun 1.4.2**, not on a Mac. Bun's
 CommonJS interop output differs across host targets, so a Mac-built bundle
 drifts and fails the gate. Use the pinned container:
 
 ```bash
-docker run --rm --platform linux/amd64 -v "$PWD":/work -w /work oven/bun:1.3.14 \
+docker run --rm --platform linux/amd64 -v "$PWD":/work -w /work oven/bun:1.4.2 \
   bash -c "bun install --frozen-lockfile && bun run --filter='@adrkit/ci' build"
 bun install --frozen-lockfile   # restore your local (host) install afterward
 ```
 
 Then commit `packages/ci/dist`. Any change to `packages/ci/src` **or**
 `@adrkit/core` (which is bundled in) requires regenerating it.
+
+### Dependabot pull requests: the `regenerate-artifacts` label
+
+A Dependabot bump of anything bundled into `packages/ci/dist`, or of `zod`,
+arrives failing `clean-clone-builds`, because Dependabot does not rebuild
+committed artifacts. You do not need the container for these. Apply the
+`regenerate-artifacts` label and `.github/workflows/regenerate-artifacts.yml`
+rebuilds the bundles and the schema on linux/amd64 from `main`'s scripts and
+pushes one commit to the pull request
+([ADR-0041](docs/adr/0041-regenerate-committed-artifacts-on-dependabot-pull-requests-with-default-branch-s.md)).
+
+- It refuses anything that is not Dependabot's own pull request changing only
+  dependency fields and `bun.lock`, and says why in the job log.
+- The label is removed after every run. Apply it again after Dependabot
+  rebases — the regeneration commit carries `[dependabot skip]`, so a rebase
+  replaces it.
+- The pushed commit touches `packages/ci/**`, so review the diff and apply
+  `gate-change-acknowledged` as for any other change there.
+
+The container instructions above remain the path for your own changes and the
+fallback if the workflow's App is unavailable.
 
 ## Architecture and governance links
 

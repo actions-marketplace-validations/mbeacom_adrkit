@@ -55,7 +55,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:
-          bun-version: 1.3.14
+          bun-version: 1.4.2
 
       - name: Require the release commit on main
         run: |
@@ -124,7 +124,7 @@ jobs:
 
       - name: Set up Node 22 for installed-tarball smoke
         if: steps.scope.outputs.lockstep == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: 22
 
@@ -133,7 +133,7 @@ jobs:
         run: node .release/smoke/smoke.mjs "$GITHUB_WORKSPACE"
 
       - name: Set up Node 24 for smoke and npm Trusted Publishing
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -184,9 +184,17 @@ jobs:
               gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
             fi
           else
+            # Start the generated notes at the previous tag of the same kind;
+            # GitHub's default is the latest release of any kind, which mixes
+            # lockstep and adapter pull requests. Empty for a first release.
+            notes=(--generate-notes)
+            start_tag="$(bun scripts/release-notes-start-tag.ts "$GITHUB_REF_NAME")"
+            if [ -n "$start_tag" ]; then
+              notes+=(--notes-start-tag "$start_tag")
+            fi
             if [ "$LOCKSTEP" = "true" ]; then
-              gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+              gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${notes[@]}"
             else
-              gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${assets[@]}"
+              gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" "${assets[@]}"
             fi
           fi
